@@ -1718,8 +1718,9 @@ function validateAIStudyForDisplay(study){
   if(!Array.isArray(study.formulas)) study.formulas = [];
 
   const chunked = study.chunked===true;
-  const minUnits = chunked?1:3;
-  const minConcepts = chunked?3:4;
+  const staged = Boolean(study.stagedId);
+  const minUnits = staged||chunked?1:3;
+  const minConcepts = staged?0:chunked?3:4;
 
   while(study.questions.length < 8 && study.concepts.length > 0){
     const qIdx = study.questions.length;
@@ -1789,7 +1790,7 @@ function validateAIStudyForDisplay(study){
       Array.isArray(unit.learningGoals)&&unit.learningGoals.length>0&&
       Array.isArray(unit.topics)&&(unit.locked||unit.topics.length>0)&&
       unit.topics.every(topic=>text(topic?.title)&&
-        Array.isArray(topic.conceptIndices)&&topic.conceptIndices.length>0))){
+        Array.isArray(topic.conceptIndices)&&(staged||topic.conceptIndices.length>0)))){
     return 'The AI returned an incomplete unit or topic outline. Please try the PDF again.';
   }
   if(!study.concepts.every(concept=>text(concept?.title)&&text(concept?.summary)&&
@@ -1941,7 +1942,8 @@ function aiStudyView(){
         <div><strong>${totalQuestions}</strong><span>QUESTIONS</span></div>
         <div><strong>${totalVisuals}</strong><span>VISUALS</span></div>
       </div>
-      ${aiStudyPageButton('concept','Start learning', { 'concept-index':firstConcept },'ai-primary-link')}
+      ${study.sourceCoverage?.status==='needs-source-review' ? '<p role="status">Review unmatched headings, page references, or pages that may need OCR.</p>' : ''}
+      ${firstTopic ? aiStudyPageButton('concept','Start learning', { 'concept-index':firstConcept },'ai-primary-link') : ''}
     </section>${chunkStrip}
 
     <div class="ai-plan-heading">
@@ -1987,6 +1989,8 @@ function aiStudyView(){
             </button>
           </h2>
           <div class="unit-grid" id="cards-unit-${uKey}" ${collapsed?'style="display:none"':''}>
+            ${study.stagedId ? unit.topics.map((topic,topicIndex)=>aiStudyPageButton('topic',escapeHtml(topic.title),{'unit-index':unitIndex,'topic-index':topicIndex},'ai-text-link')).join('') : ''}
+
             ${unitConceptIndices.map(conceptIndex=>{
               const c=study.concepts[conceptIndex];
               if(!c) return '';
@@ -2041,6 +2045,10 @@ return aiStudyView();}
     pageTitle=topic.title;
     content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span>${aiStudyPageButton('unit',escapeHtml(unit.title),{'unit-index':page.unitIndex})}<span>/</span><span>${escapeHtml(topic.title)}</span></div>
       <section class="ai-page-hero"><div class="panel-tag">UNIT ${String(page.unitIndex+1).padStart(2,'0')} · TOPIC ${String(page.topicIndex+1).padStart(2,'0')}</div><h1>${escapeHtml(topic.title)}</h1><p>${escapeHtml(topic.overview)}</p></section>
+      ${study.stagedId ? `<section class="ai-detail-card"><p>${escapeHtml(topic.sourcePage)} · ${escapeHtml(topic.issue ? 'Needs source review' : topic.generationStatus || 'Not generated')}</p>
+      <ul>${topic.conceptTitles.map(title=>`<li>${escapeHtml(title)}</li>`).join('')}</ul>
+      <p id="stagedLessonStatus" role="status">${escapeHtml(topic.generationError||'')}</p>
+      ${!topic.issue && !topic.conceptIndices.length ? `<button type="button" data-staged-lesson data-unit-index="${page.unitIndex}" data-topic-index="${page.topicIndex}">${['failed','interrupted'].includes(topic.generationStatus)?'Retry lessons':'Generate lessons'}</button>` : ''}</section>` : ''}
       <div class="ai-plan-heading"><div><div class="panel-tag">LESSONS IN THIS TOPIC</div><h2>Learn step by step</h2></div><p>Open a lesson for the complete sample-style teaching method and topic-specific practice.</p></div>
       <div class="ai-topic-page-list">${topic.conceptIndices.map((conceptIndex,index)=>`<article class="ai-topic-page-card ai-concept-page-card"><div class="panel-tag">LESSON ${String(index+1).padStart(2,'0')}</div><h3>${escapeHtml(study.concepts[conceptIndex].title)}</h3><p>${escapeHtml(study.concepts[conceptIndex].summary)}</p>${aiStudyPageButton('concept','Open full lesson',{ 'concept-index':conceptIndex },'ai-primary-link')}</article>`).join('')}</div>`;
   }else if(page.type==='concept'){
@@ -2227,7 +2235,7 @@ return aiStudyView();}
     const index=state.aiFlashIdx%cards.length;
     const card=cards[index];
     pageTitle='Flashcards';
-    content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Flashcards</span></div><section class="ai-page-hero"><div class="panel-tag">ACTIVE RECALL · ${cards.length} CARDS</div><h1>Review the key ideas.</h1><p>Try to recall the answer before revealing the back of each card.</p></section><section class="ai-flashcard-page" aria-label="AI-generated flashcards"><button type="button" class="ai-flashcard" data-ai-flip aria-label="${state.aiFlashFlipped?'Show question':'Reveal answer'}"><small>${state.aiFlashFlipped?'ANSWER':'QUESTION'} · ${index+1} / ${cards.length}</small><p>${escapeHtml(state.aiFlashFlipped?card.back:card.front)}</p></button><div class="ai-flashcard-actions"><button type="button" data-ai-flash="prev" aria-label="Previous flashcard">← Previous</button><button type="button" data-ai-flip>${state.aiFlashFlipped?'Show question':'Reveal answer'}</button><button type="button" data-ai-flash="next" aria-label="Next flashcard">Next →</button></div></section>`;
+    content=!card ? '<p>Generate lessons to review their flashcards.</p>' : `<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Flashcards</span></div><section class="ai-page-hero"><div class="panel-tag">ACTIVE RECALL · ${cards.length} CARDS</div><h1>Review the key ideas.</h1><p>Try to recall the answer before revealing the back of each card.</p></section><section class="ai-flashcard-page" aria-label="AI-generated flashcards"><button type="button" class="ai-flashcard" data-ai-flip aria-label="${state.aiFlashFlipped?'Show question':'Reveal answer'}"><small>${state.aiFlashFlipped?'ANSWER':'QUESTION'} · ${index+1} / ${cards.length}</small><p>${escapeHtml(state.aiFlashFlipped?card.back:card.front)}</p></button><div class="ai-flashcard-actions"><button type="button" data-ai-flash="prev" aria-label="Previous flashcard">← Previous</button><button type="button" data-ai-flip>${state.aiFlashFlipped?'Show question':'Reveal answer'}</button><button type="button" data-ai-flash="next" aria-label="Next flashcard">Next →</button></div></section>`;
   }else if(page.type==='ask'){
     pageTitle='Ask AURA AI';
     content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Ask AURA AI</span></div><section class="ai-page-hero"><div class="panel-tag">YOUR DOCUMENT, YOUR TUTOR</div><h1>What would you like to understand?</h1><p>Ask a follow-up question about ${escapeHtml(study.title)}. Answers use your generated study pack as context.</p></section><section class="ai-chat-panel" aria-label="Ask questions about your PDF"><div class="ai-quick-prompts" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;"><button type="button" class="btn-ghost" data-quick-ask="Explain the most important concept in this course step by step" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">💡 Step-by-step breakdown</button><button type="button" class="btn-ghost" data-quick-ask="Explain this course simply like I am 12 years old (ELI5)" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">🧠 Simple ELI5 explanation</button><button type="button" class="btn-ghost" data-quick-ask="Give me the top 3 CheatCode memory tricks for this exam" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">⚡ Exam CheatCodes</button><button type="button" class="btn-ghost" data-quick-ask="Test my understanding with a challenging conceptual question" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">❓ Practice challenge</button></div>
@@ -3913,6 +3921,8 @@ document.addEventListener('click', async (e)=>{
     mobileMenu.setAttribute('aria-label',isOpen?'Close navigation':'Open navigation');
     return;
   }
+  const stagedLesson=e.target.closest('[data-staged-lesson]');
+  if(stagedLesson){void requestStagedLesson(stagedLesson);return;}
   const aiPage=e.target.closest('[data-ai-page]');
   if(aiPage){
     const type=aiPage.dataset.aiPage;
@@ -4256,6 +4266,7 @@ document.addEventListener('click', async (e)=>{
       /* Read the day's capacity as the dialog opens, so the user sees
          whether a model is still free before picking a file. */
       refreshQuota();
+      void refreshStagedStudies();
     }
     return;
   }
@@ -5344,6 +5355,120 @@ pdfDropzone?.addEventListener('drop',event=>{
   pdfFileInput.files=transfer.files;
   pdfFileInput.dispatchEvent(new Event('change',{bubbles:true}));
 });
+let stagedSessionToken;
+window.addEventListener('xc:authchange',()=>{
+  if(state.aiStudy?.stagedId&&window.XC?.auth?.session()?.token!==stagedSessionToken){
+    state.aiStudy=null;
+    state.aiMessages=[];
+    state.aiQuizAnswers={};
+    if(state.view==='ai-study') state.view='landing';
+    render();
+  }
+});
+
+async function stagedRequest(suffix, method='GET', body){
+  const session=window.XC?.auth?.session();
+  if(!session?.token) throw new Error('Sign in to use staged studies.');
+  const response=await fetch('/api/staged-studies'+suffix,{
+    method,cache:'no-store',signal:AbortSignal.timeout(30000),
+    headers:{'Authorization':'Bearer '+session.token,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body)
+  });
+  if(window.XC?.auth?.session()?.token!==session.token) throw new Error('Your session changed. Sign in again.');
+  const record=await response.json().catch(()=>null);
+  if(!response.ok||!record) throw new Error(record?.error||'Staged studies are unavailable.');
+  return record;
+}
+
+async function waitForStagedStudy(id, done){
+  for(let i=0;i<120;i++){
+    const record=await stagedRequest('/'+encodeURIComponent(id));
+    if(done(record)) return record;
+    await new Promise(resolve=>setTimeout(resolve,1500));
+  }
+  throw new Error('Generation is still running. Reopen the saved study to check its progress.');
+}
+
+function showStagedStudy(record){
+  if(record.status!=='ready') throw new Error(record.error||'Syllabus is unavailable. Retry from saved staged studies.');
+  const study={...record.syllabus,stagedId:record.id,sourceCoverage:record.coverage,
+    concepts:[],questions:[],flashcards:[],formulas:[]};
+  study.units=study.units.map((unit,u)=>({...unit,topics:unit.topics.map((topic,t)=>{
+    const generation=record.topics[u+':'+t];
+    return {...topic,conceptIndices:[],generationStatus:generation?.status,generationError:generation?.error};
+  })}));
+  const ordered=Object.entries(record.topics).filter(([,item])=>item.status==='ready')
+    .sort((a,b)=>a[1].completionOrder-b[1].completionOrder);
+  for(const [key,generation] of ordered){
+    const [u,t]=key.split(':').map(Number);
+    const topic=study.units[u].topics[t];
+    const lesson=generation.lesson;
+    const offset=study.concepts.length;
+    topic.conceptIndices=lesson.concepts.map((_,index)=>offset+index);
+    study.concepts.push(...lesson.concepts);
+    study.questions.push(...lesson.questions.map(q=>({...q,conceptIndex:q.conceptIndex+offset})));
+    study.flashcards.push(...lesson.flashcards.map(card=>({...card,conceptIndex:card.conceptIndex+offset})));
+    study.formulas.push(...lesson.formulas);
+  }
+  if(state.aiStudy?.stagedId!==record.id){
+    state.aiPage={type:'plan'};
+    state.aiQuizAnswers={};
+    state.aiMessages=[];
+  }
+  stagedSessionToken=window.XC?.auth?.session()?.token;
+  state.aiStudy=study;
+  state.aiJobId=null;
+  state.aiPdfMeta=null;
+  state.view='ai-study';
+  render();
+}
+
+async function requestStagedLesson(button){
+  if(button.disabled) return;
+  const study=state.aiStudy;
+  const {unitIndex,topicIndex}=button.dataset;
+  const key=unitIndex+':'+topicIndex;
+  button.disabled=true;
+  const status=document.getElementById('stagedLessonStatus');
+  status.textContent='Generating lessons…';
+  try{
+    await stagedRequest('/'+study.stagedId+'/lessons','POST',{unitIndex:Number(unitIndex),topicIndex:Number(topicIndex)});
+    const record=await waitForStagedStudy(study.stagedId,item=>item.topics[key]&&item.topics[key].status!=='generating');
+    if(state.aiStudy===study) showStagedStudy(record);
+  }catch(error){status.textContent=error.message;}
+  finally{button.disabled=false;}
+}
+
+async function refreshStagedStudies(){
+  const panel=document.getElementById('stagedStudyPanel');
+  const list=document.getElementById('stagedStudyList');
+  panel.hidden=true;
+  list.replaceChildren();
+  document.getElementById('stagedStudyOptIn').checked=false;
+  try{
+    const {studies}=await stagedRequest('');
+    panel.hidden=false;
+    for(const entry of studies){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=(entry.title||'Untitled syllabus')+' · '+entry.status;
+      button.addEventListener('click',async()=>{
+        button.disabled=true;
+        try{
+          const suffix='/'+entry.id;
+          let record=await stagedRequest(suffix);
+          if(['failed','interrupted'].includes(record.status)) await stagedRequest(suffix+'/retry','POST');
+          if(record.status!=='ready') record=await waitForStagedStudy(entry.id,item=>item.status!=='generating');
+          showStagedStudy(record);
+          document.getElementById('uploadModal').close();
+        }catch(error){document.getElementById('pdfUploadStatus').textContent=error.message;}
+        finally{button.disabled=false;}
+      });
+      list.append(button);
+    }
+  }catch{ /* Feature is hidden without a configured server and account session. */ }
+}
+
 pdfUploadForm?.addEventListener('submit',async event=>{
   event.preventDefault();
   const fileInput=pdfFileInput;
@@ -5392,6 +5517,16 @@ pdfUploadForm?.addEventListener('submit',async event=>{
       if(pdfProgressTrack) pdfProgressTrack.setAttribute('aria-valuenow',String(percent));
       pdfProgressStatus.textContent=`Preparing your document… ${percent}%`;
     });
+    if(document.getElementById('stagedStudyOptIn')?.checked){
+      const started=await stagedRequest('', 'POST', {pdfBase64,level:document.getElementById('studyLevel').value});
+      setUploadStage('analyzing','Finding the syllabus','Lessons are generated only when requested.');
+      showStagedStudy(await waitForStagedStudy(started.id, item=>item.status!=='generating'));
+      pdfUploadForm.reset();
+      setSelectedPdf(null);
+      resetProgress();
+      document.getElementById('uploadModal').close();
+      return;
+    }
     submitLabel.textContent='Sending your PDF…';
     setUploadStage('uploading','Sending your PDF securely','Transferring the selected document to XAMCODE AI for analysis.');
     const posted=await analyzePdfRequest(

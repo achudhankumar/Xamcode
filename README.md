@@ -106,3 +106,13 @@ Intermediate and generated files (`build.new.html`, `tmp-*.html`, `tmp-audit.js`
 - `docs/BUILD-IN-PUBLIC.md` — dashboard design, API, webhook setup
 - `docs/ROADMAP.md` — project roadmap & status tracker
 
+
+### Experimental staged PDF studies (v2.0)
+
+The existing PDF and provider routes remain available. The staged flow is disabled unless `XAMCODE_STAGED_STUDY_DIR` is an absolute path. For local testing use a dedicated writable directory outside the repository and configure Gemini privately. The staged path uses the first configured Gemini key and model through the existing request transport and accounting. It does not enable automatic cross-provider fallback or alter NVIDIA availability.
+
+`/api/staged-studies` supports a CSRF-protected PDF submission and reads for the current server session. A document can be opened, retried, or deleted at its ID, and topic generation is requested at `/<id>/lessons`. The upload dialog exposes the opt-in and the session's saved staged studies when the API is configured. A persisted generating state appears as interrupted after a restart and requires an explicit retry. Only page-aware extracted text, the syllabus, and generation results are written. Original PDFs are not retained. Deletion removes the record and source together, and returns a conflict while generation is active.
+
+Use one server process per storage directory. An ephemeral Render filesystem does not provide persistent storage. For a deployment, provision a private persistent volume or implement a transactional store adapter before activating the feature. Set access permissions, retention, and operator deletion procedures before storing real learner uploads. The current v2.0 sign-in endpoint trusts request email and issues a new opaque user ID on each sign-in. The staged store isolates records by that opaque ID, never by client-provided email. A verified stable user identity is required before enabling long-lived account recovery or accepting real student data. This prototype does not relink studies after sign-out or session expiry.
+
+Run `node --test tests/staged-studies.test.js` for isolation, interrupted outline recovery, topic deduplication, caching, deletion, and source-review checks.

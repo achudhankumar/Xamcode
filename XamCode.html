@@ -203,6 +203,11 @@
         <span class="selected-pdf-copy"><strong id="selectedPdfName"></strong><span id="selectedPdfSize"></span></span>
         <span class="selected-pdf-check" aria-hidden="true">✓</span>
       </div>
+      <fieldset id="stagedStudyPanel" hidden>
+        <legend>Account studies</legend>
+        <label><input type="checkbox" id="stagedStudyOptIn"> Build a syllabus first and generate lessons on demand</label>
+        <div id="stagedStudyList" aria-label="Saved staged studies"></div>
+      </fieldset>
       <label class="ai-field-label" for="studyLevel">How should we explain it?</label>
       <select id="studyLevel" name="level">
         <option value="beginner">Start simple · Explain as I learn</option>
