@@ -1,0 +1,209 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { createHash, randomUUID } = require('node:crypto');
+const { createStudyStore } = require('../lib/staged-study-store');
+
+test('verified sessions rotate and recover private study progress across actual server restart', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'xc-verified-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const socket = net.createServer();
+  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
+  const port = socket.address().port;
+  await new Promise(resolve => socket.close(resolve));
+  const origin = 'http://127.0.0.1:' + port;
+  const provider = 'https://identity.example.test';
+  const aliceId = 'a12f1840-11f6-435f-b7e2-b396b051a888';
+  const bobId = 'b12f1840-11f6-435f-b7e2-b396b051a888';
+  const owner = 'verified_' + createHash('sha256').update(provider + '\n' + aliceId).digest('hex');
+  const store = createStudyStore(directory);
+  const id = randomUUID();
+  const stored = {
+    id, owner, version: 1, status: 'ready', pages: [{number:1,text:'Private source'}],
+    syllabus: { title:'Private DBMS', units:[] },
+    topics: {'0:0':{status:'ready',completionOrder:1,lesson:{
+      concepts:[{title:'Selection'}],questions:[{options:['A','B']}]
+    }}}
+  };
+  await store.put(stored);
+  let child;
+  async function stop(){
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const previous = child;
+    await new Promise(resolve => { previous.once('exit', resolve); previous.kill(); });
+  }
+  t.after(stop);
+  async function start(){
+    const script = `
+      global.fetch=async (url, options)=>{
+        if(url!=='${provider}/auth/v1/verify') throw new Error('Network disabled');
+        const {email,token}=JSON.parse(options.body);
+        const id=email==='alice@example.test'?'${aliceId}':email==='bob@example.test'?'${bobId}':null;
+        if(!id||token!=='123456') return new Response('{}',{status:401});
+        return Response.json({access_token:'discard-me',user:{id,email,role:'authenticated',email_confirmed_at:'2026-01-01'}});
+      };
+      require('./server').server.listen(Number(process.env.PORT),'127.0.0.1');
+    `;
+    child=spawn(process.execPath,['-e',script],{
+      cwd:path.join(__dirname,'..'),stdio:'ignore',
+      env:{...process.env,PORT:String(port),HOST:'127.0.0.1',NODE_ENV:'test',
+        XAMCODE_STAGED_STUDY_DIR:directory,XAMCODE_VERIFIED_AUTH_URL:provider,
+        XAMCODE_VERIFIED_AUTH_ORIGIN:origin,XAMCODE_VERIFIED_AUTH_KEY:'mock-provider-key'}
+    });
+    for(let i=0;i<80;i++){
+      if(child.exitCode!==null) assert.fail('Local server exited: '+child.exitCode);
+      try{if((await fetch(origin+'/api/health')).ok) return;}catch{}
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.fail('Local server failed to start');
+  }
+  async function request(route, {method='GET',session,body,headers={}}={}){
+    return fetch(origin+route,{method,headers:{
+      'content-type':'application/json',origin,
+      ...(session?{cookie:session.cookie,'x-csrf-token':session.csrf}:{}),...headers
+    },body:body===undefined?undefined:JSON.stringify(body)});
+  }
+  async function signIn(email, headers) {
+    const response=await request('/api/auth/verified/verify',{
+      method:'POST',body:{email,code:'123456',userId:owner},headers
+    });
+    assert.equal(response.status,200);
+    const data=await response.json();
+    assert.equal(data.token,undefined);
+    assert.equal(data.access_token,undefined);
+    const cookie=response.headers.get('set-cookie');
+    assert.match(cookie,/HttpOnly; SameSite=Strict/);
+    return {cookie:cookie.split(';')[0],csrf:data.csrfToken,user:data.user};
+  }
+  const browserStudyId=randomUUID();
+  if(process.env.XAMCODE_TEST_EDGE==='true'){
+    await store.put({...stored,id:browserStudyId,topics:{},syllabus:{
+      title:'Browser saved syllabus',subject:'Databases',summary:'Verification fixture',
+      units:[{title:'Queries',overview:'Learn query structure',learningGoals:['Understand queries'],topics:[{
+        title:'Selection',overview:'Filter rows',sourcePage:'Page 1',conceptTitles:['Predicate'],sourceRange:[1,1]
+      }]}]
+    }});
+  }
+  const route='/api/staged-studies/'+id;
+  await start();
+  assert.equal((await request(route)).status,401);
+  assert.equal((await request('/api/auth/verified/verify',{method:'POST',
+    body:{email:'alice@example.test',code:'000000'}})).status,401);
+  assert.equal((await request('/api/auth/verified/verify',{method:'POST',headers:{origin:'https://elsewhere.example'},
+    body:{email:'alice@example.test',code:'123456'}})).status,403);
+
+  const fixed='xc_verified=xcv_'+ '1'.repeat(64);
+  const alice=await signIn('alice@example.test',{cookie:fixed});
+  assert.notEqual(alice.cookie,fixed);
+  assert.equal(alice.user.id,owner);
+  assert.equal((await request(route,{session:{cookie:fixed}})).status,401);
+  assert.equal((await request(route+'/progress',{method:'PATCH',session:alice,headers:{'x-csrf-token':'incorrect'},
+    body:{questionIndex:0,answerIndex:1}})).status,403);
+  assert.equal((await request(route+'/progress',{method:'PATCH',session:alice,body:{questionIndex:0,answerIndex:1}})).status,200);
+
+  const bob=await signIn('bob@example.test');
+  assert.notEqual(bob.user.id,owner);
+  for(const [url,method,body] of [[route,'GET'],[route+'/lessons','POST',{unitIndex:0,topicIndex:0}],
+    [route+'/progress','PATCH',{questionIndex:0,answerIndex:0}],[route,'DELETE'],[route+'/retry','POST']]){
+    const response=await request(url,{method,body,session:bob,headers:{'x-user-id':owner}});
+    assert.equal(response.status,404);
+    assert.doesNotMatch(await response.text(),/Private DBMS|Private source/);
+  }
+  const logout=await request('/api/auth/verified/signout',{method:'POST',session:alice,body:{}});
+  assert.equal(logout.status,200);
+  assert.equal((await request(route,{session:alice})).status,401);
+  const again=await signIn('alice@example.test');
+  assert.equal(again.user.id,alice.user.id);
+  assert.notEqual(again.cookie,alice.cookie);
+
+  await stop();
+  await start();
+  assert.equal((await request(route,{session:again})).status,401);
+  const recovered=await signIn('alice@example.test');
+  const response=await request(route,{session:recovered});
+  assert.equal(response.status,200);
+  const study=await response.json();
+  assert.equal(study.syllabus.title,'Private DBMS');
+  assert.equal(study.topics['0:0'].lesson.concepts[0].title,'Selection');
+  assert.deepEqual(study.progress,{0:1});
+  assert.equal(study.pages,undefined);
+  if(process.env.XAMCODE_TEST_EDGE==='true'){
+    const {chromium}=require('playwright');
+    const browser=await chromium.launch({channel:'msedge',headless:true});
+    try{
+      const context=await browser.newContext();
+      await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const page=await context.newPage();
+      page.setDefaultTimeout(5000);
+      const open=async tab=>{
+        await tab.goto(origin,{waitUntil:'domcontentloaded'});
+        await tab.locator('[data-open="upload"]:visible').first().click();
+      };
+      const verify=async (tab,email)=>{
+        await tab.locator('#verifiedStudyEmail').fill(email);
+        await tab.locator('#verifiedStudyCode').fill('123456');
+        await tab.locator('#verifiedStudyVerify').click();
+        await tab.getByText('Signed in as '+email,{exact:true}).waitFor();
+      };
+      await open(page);
+      await verify(page,'alice@example.test');
+      await page.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).click();
+      await page.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor();
+      const second=await context.newPage();
+      second.setDefaultTimeout(5000);
+      await open(second);
+      await second.locator('#verifiedStudySignOut').click();
+      await page.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor({state:'hidden'});
+      await verify(second,'bob@example.test');
+      assert.equal(await second.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).count(),0);
+      await second.locator('#verifiedStudySignOut').click();
+      await verify(second,'alice@example.test');
+      await second.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).click();
+      await second.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor();
+    }finally{await browser.close();}
+  }
+  assert.equal((await request(route,{method:'DELETE',session:recovered})).status,200);
+  assert.equal((await request(route,{session:recovered})).status,404);
+
+  await store.put(stored);
+  const corruptedPath=path.join(directory,createHash('sha256').update(owner).digest('hex'),id+'.json');
+  await writeFile(corruptedPath,'{broken');
+  const corrupted=await request(route,{session:recovered});
+  assert.equal(corrupted.status,500);
+  assert.doesNotMatch(await corrupted.text(),/broken|Private source/);
+});
+
+test('verified session expires and HTTPS cookies use host-only protections', async t => {
+  const origin='https://study.example.test';
+  const names=['XAMCODE_VERIFIED_AUTH_URL','XAMCODE_VERIFIED_AUTH_ORIGIN','XAMCODE_VERIFIED_AUTH_KEY','NODE_ENV','XAMCODE_STAGED_PUBLIC_RELEASE'];
+  const previous=names.map(name=>process.env[name]);
+  t.after(()=>names.forEach((name,index)=>{
+    if(previous[index]===undefined) delete process.env[name];
+    else process.env[name]=previous[index];
+  }));
+  [process.env[names[0]],process.env[names[1]],process.env[names[2]]]=['https://identity.example.test',origin,'mock'];
+  const {configuration,handleVerifiedAuth,sessionFrom}=require('../lib/verified-auth');
+  process.env.NODE_ENV='production';
+  delete process.env.XAMCODE_STAGED_PUBLIC_RELEASE;
+  assert.equal(configuration(),null);
+  process.env.XAMCODE_STAGED_PUBLIC_RELEASE='true';
+  t.mock.method(globalThis,'fetch',async()=>Response.json({access_token:'fixture',user:{
+    id:randomUUID(),email:'alice@example.test',role:'authenticated',email_confirmed_at:'2026-01-01'
+  }}));
+  let setCookie;
+  const result=await handleVerifiedAuth({
+    method:'POST',headers:{origin,'content-type':'application/json'}
+  },{setHeader(name,value){assert.equal(name,'Set-Cookie');setCookie=value;}},'/api/auth/verified/verify',
+  async()=>({email:'alice@example.test',code:'123456'}),(status,body)=>({status,...body}));
+  assert.equal(result.status,200);
+  assert.match(setCookie,/^__Host-xc_verified=.*; Path=\/; HttpOnly; SameSite=Strict;.*; Secure$/);
+  const request={headers:{cookie:setCookie.split(';')[0]}};
+  assert.ok(sessionFrom(request));
+  t.mock.method(Date,'now',()=>result.expiresAt);
+  assert.equal(sessionFrom(request),null);
+});

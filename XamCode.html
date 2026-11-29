@@ -205,7 +205,15 @@
       </div>
       <fieldset id="stagedStudyPanel" hidden>
         <legend>Account studies</legend>
-        <label><input type="checkbox" id="stagedStudyOptIn"> Build a syllabus first and generate lessons on demand</label>
+        <div id="verifiedStudySignIn" hidden>
+          <label>Email <input type="email" id="verifiedStudyEmail" autocomplete="email"></label>
+          <button type="button" id="verifiedStudySend">Send sign-in code</button>
+          <label>Sign-in code <input id="verifiedStudyCode" inputmode="numeric" autocomplete="one-time-code" maxlength="8"></label>
+          <button type="button" id="verifiedStudyVerify">Verify and sign in</button>
+        </div>
+        <button type="button" id="verifiedStudySignOut" hidden>Sign out of account studies</button>
+        <p id="verifiedStudyStatus" role="status"></p>
+        <label id="stagedStudyChoice" hidden><input type="checkbox" id="stagedStudyOptIn"> Build a syllabus first and generate lessons on demand</label>
         <div id="stagedStudyList" aria-label="Saved staged studies"></div>
       </fieldset>
       <label class="ai-field-label" for="studyLevel">How should we explain it?</label>

@@ -4074,6 +4074,14 @@ document.addEventListener('click', async (e)=>{
   const aiAnswer=e.target.closest('[data-ai-answer]');
   if(aiAnswer){
     const [questionIndex,answerIndex]=aiAnswer.dataset.aiAnswer.split(':').map(Number);
+    if(state.aiStudy?.stagedId){
+      const current=state.aiStudy;
+      aiAnswer.disabled=true;
+      stagedRequest('/'+current.stagedId+'/progress','PATCH',{questionIndex,answerIndex})
+        .then(result=>{if(state.aiStudy===current){state.aiQuizAnswers=result.progress;render();}})
+        .catch(error=>{if(state.aiStudy===current){aiAnswer.disabled=false;aiAnswer.title=error.message;}});
+      return;
+    }
     if(state.aiStudy){
       state.aiQuizAnswers[questionIndex]=answerIndex;
       render();
@@ -5355,120 +5363,6 @@ pdfDropzone?.addEventListener('drop',event=>{
   pdfFileInput.files=transfer.files;
   pdfFileInput.dispatchEvent(new Event('change',{bubbles:true}));
 });
-let stagedSessionToken;
-window.addEventListener('xc:authchange',()=>{
-  if(state.aiStudy?.stagedId&&window.XC?.auth?.session()?.token!==stagedSessionToken){
-    state.aiStudy=null;
-    state.aiMessages=[];
-    state.aiQuizAnswers={};
-    if(state.view==='ai-study') state.view='landing';
-    render();
-  }
-});
-
-async function stagedRequest(suffix, method='GET', body){
-  const session=window.XC?.auth?.session();
-  if(!session?.token) throw new Error('Sign in to use staged studies.');
-  const response=await fetch('/api/staged-studies'+suffix,{
-    method,cache:'no-store',signal:AbortSignal.timeout(30000),
-    headers:{'Authorization':'Bearer '+session.token,'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},
-    body:body===undefined?undefined:JSON.stringify(body)
-  });
-  if(window.XC?.auth?.session()?.token!==session.token) throw new Error('Your session changed. Sign in again.');
-  const record=await response.json().catch(()=>null);
-  if(!response.ok||!record) throw new Error(record?.error||'Staged studies are unavailable.');
-  return record;
-}
-
-async function waitForStagedStudy(id, done){
-  for(let i=0;i<120;i++){
-    const record=await stagedRequest('/'+encodeURIComponent(id));
-    if(done(record)) return record;
-    await new Promise(resolve=>setTimeout(resolve,1500));
-  }
-  throw new Error('Generation is still running. Reopen the saved study to check its progress.');
-}
-
-function showStagedStudy(record){
-  if(record.status!=='ready') throw new Error(record.error||'Syllabus is unavailable. Retry from saved staged studies.');
-  const study={...record.syllabus,stagedId:record.id,sourceCoverage:record.coverage,
-    concepts:[],questions:[],flashcards:[],formulas:[]};
-  study.units=study.units.map((unit,u)=>({...unit,topics:unit.topics.map((topic,t)=>{
-    const generation=record.topics[u+':'+t];
-    return {...topic,conceptIndices:[],generationStatus:generation?.status,generationError:generation?.error};
-  })}));
-  const ordered=Object.entries(record.topics).filter(([,item])=>item.status==='ready')
-    .sort((a,b)=>a[1].completionOrder-b[1].completionOrder);
-  for(const [key,generation] of ordered){
-    const [u,t]=key.split(':').map(Number);
-    const topic=study.units[u].topics[t];
-    const lesson=generation.lesson;
-    const offset=study.concepts.length;
-    topic.conceptIndices=lesson.concepts.map((_,index)=>offset+index);
-    study.concepts.push(...lesson.concepts);
-    study.questions.push(...lesson.questions.map(q=>({...q,conceptIndex:q.conceptIndex+offset})));
-    study.flashcards.push(...lesson.flashcards.map(card=>({...card,conceptIndex:card.conceptIndex+offset})));
-    study.formulas.push(...lesson.formulas);
-  }
-  if(state.aiStudy?.stagedId!==record.id){
-    state.aiPage={type:'plan'};
-    state.aiQuizAnswers={};
-    state.aiMessages=[];
-  }
-  stagedSessionToken=window.XC?.auth?.session()?.token;
-  state.aiStudy=study;
-  state.aiJobId=null;
-  state.aiPdfMeta=null;
-  state.view='ai-study';
-  render();
-}
-
-async function requestStagedLesson(button){
-  if(button.disabled) return;
-  const study=state.aiStudy;
-  const {unitIndex,topicIndex}=button.dataset;
-  const key=unitIndex+':'+topicIndex;
-  button.disabled=true;
-  const status=document.getElementById('stagedLessonStatus');
-  status.textContent='Generating lessons…';
-  try{
-    await stagedRequest('/'+study.stagedId+'/lessons','POST',{unitIndex:Number(unitIndex),topicIndex:Number(topicIndex)});
-    const record=await waitForStagedStudy(study.stagedId,item=>item.topics[key]&&item.topics[key].status!=='generating');
-    if(state.aiStudy===study) showStagedStudy(record);
-  }catch(error){status.textContent=error.message;}
-  finally{button.disabled=false;}
-}
-
-async function refreshStagedStudies(){
-  const panel=document.getElementById('stagedStudyPanel');
-  const list=document.getElementById('stagedStudyList');
-  panel.hidden=true;
-  list.replaceChildren();
-  document.getElementById('stagedStudyOptIn').checked=false;
-  try{
-    const {studies}=await stagedRequest('');
-    panel.hidden=false;
-    for(const entry of studies){
-      const button=document.createElement('button');
-      button.type='button';
-      button.textContent=(entry.title||'Untitled syllabus')+' · '+entry.status;
-      button.addEventListener('click',async()=>{
-        button.disabled=true;
-        try{
-          const suffix='/'+entry.id;
-          let record=await stagedRequest(suffix);
-          if(['failed','interrupted'].includes(record.status)) await stagedRequest(suffix+'/retry','POST');
-          if(record.status!=='ready') record=await waitForStagedStudy(entry.id,item=>item.status!=='generating');
-          showStagedStudy(record);
-          document.getElementById('uploadModal').close();
-        }catch(error){document.getElementById('pdfUploadStatus').textContent=error.message;}
-        finally{button.disabled=false;}
-      });
-      list.append(button);
-    }
-  }catch{ /* Feature is hidden without a configured server and account session. */ }
-}
-
 pdfUploadForm?.addEventListener('submit',async event=>{
   event.preventDefault();
   const fileInput=pdfFileInput;
@@ -5665,6 +5559,213 @@ pdfUploadForm?.addEventListener('submit',async event=>{
     pdfUploadForm.removeAttribute('aria-busy');
   }
 });
+
+let verifiedStudySession=null;
+let authGeneration=0;
+const verifiedStatus=()=>document.getElementById('verifiedStudyStatus');
+
+function setVerifiedStudySession(next){
+  if(verifiedStudySession?.csrfToken===next?.csrfToken) return;
+  verifiedStudySession=next;
+  authGeneration++;
+  if(state.aiStudy?.stagedId){
+    state.aiStudy=null;
+    state.aiMessages=[];
+    state.aiQuizAnswers={};
+    if(state.view==='ai-study') state.view='landing';
+    render();
+  }
+  document.getElementById('stagedStudyList').replaceChildren();
+  document.getElementById('stagedStudyOptIn').checked=false;
+}
+
+async function verifiedRequest(action, body){
+  const method=body===undefined?'GET':'POST';
+  const response=await fetch('/api/auth/verified/'+action,{
+    method,cache:'no-store',signal:AbortSignal.timeout(15000),
+    headers:{'Content-Type':'application/json','X-CSRF-Token':verifiedStudySession?.csrfToken||''},
+    body:body===undefined?undefined:JSON.stringify(body)
+  });
+  const result=await response.json().catch(()=>null);
+  if(!response.ok||!result) throw new Error(result?.error||'Verification service is unavailable.');
+  return result;
+}
+
+function announceVerifiedChange(){
+  try{localStorage.setItem('xc:verified-change',crypto.randomUUID());}catch{}
+}
+
+window.addEventListener('storage',event=>{
+  if(event.key==='xc:verified-change'){
+    setVerifiedStudySession(null);
+    if(document.getElementById('uploadModal')?.open) void refreshStagedStudies();
+  }
+});
+
+async function checkVisibleVerifiedStudy(){
+  if(!verifiedStudySession) return;
+  const version=authGeneration;
+  try{
+    const result=await verifiedRequest('status');
+    if(version===authGeneration) setVerifiedStudySession(result.user?result:null);
+  }catch{}
+}
+window.addEventListener('pageshow',checkVisibleVerifiedStudy);
+window.addEventListener('focus',checkVisibleVerifiedStudy);
+
+for(const [id,action] of [['verifiedStudySend','send'],['verifiedStudyVerify','verify'],['verifiedStudySignOut','signout']]){
+  document.getElementById(id)?.addEventListener('click',async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{
+      const email=document.getElementById('verifiedStudyEmail').value;
+      const codeField=document.getElementById('verifiedStudyCode');
+      const result=await verifiedRequest(action,action==='signout'?{}:{email,code:codeField.value});
+      if(action==='send'){verifiedStatus().textContent=result.message;return;}
+      codeField.value='';
+      setVerifiedStudySession(action==='verify'?result:null);
+      announceVerifiedChange();
+      await refreshStagedStudies();
+    }catch(error){verifiedStatus().textContent=error.message;}
+    finally{button.disabled=false;}
+  });
+}
+
+async function stagedRequest(suffix, method='GET', body){
+  const session=verifiedStudySession;
+  if(!session) throw new Error('Verify your identity to use staged studies.');
+  const version=authGeneration;
+  const response=await fetch('/api/staged-studies'+suffix,{
+    method,cache:'no-store',signal:AbortSignal.timeout(30000),
+    headers:{'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body)
+  });
+  const record=await response.json().catch(()=>null);
+  if(version!==authGeneration) throw new Error('Your account changed. Open the study again.');
+  if(response.status===401) setVerifiedStudySession(null);
+  if(!response.ok||!record) throw new Error(record?.error||'Staged studies are unavailable.');
+  return record;
+}
+
+async function waitForStagedStudy(id, done){
+  for(let i=0;i<120;i++){
+    const record=await stagedRequest('/'+encodeURIComponent(id));
+    if(done(record)) return record;
+    await new Promise(resolve=>setTimeout(resolve,1500));
+  }
+  throw new Error('Generation is still running. Reopen the saved study to check its progress.');
+}
+
+function showStagedStudy(record){
+  if(record.status!=='ready') throw new Error(record.error||'Syllabus is unavailable. Retry from saved staged studies.');
+  const study={...record.syllabus,stagedId:record.id,sourceCoverage:record.coverage,
+    concepts:[],questions:[],flashcards:[],formulas:[]};
+  study.units=study.units.map((unit,u)=>({...unit,topics:unit.topics.map((topic,t)=>{
+    const generation=record.topics[u+':'+t];
+    return {...topic,conceptIndices:[],generationStatus:generation?.status,generationError:generation?.error};
+  })}));
+  const ordered=Object.entries(record.topics).filter(([,item])=>item.status==='ready')
+    .sort((a,b)=>a[1].completionOrder-b[1].completionOrder);
+  for(const [key,generation] of ordered){
+    const [u,t]=key.split(':').map(Number);
+    const topic=study.units[u].topics[t];
+    const lesson=generation.lesson;
+    const offset=study.concepts.length;
+    topic.conceptIndices=lesson.concepts.map((_,index)=>offset+index);
+    study.concepts.push(...lesson.concepts);
+    study.questions.push(...lesson.questions.map(q=>({...q,conceptIndex:q.conceptIndex+offset})));
+    study.flashcards.push(...lesson.flashcards.map(card=>({...card,conceptIndex:card.conceptIndex+offset})));
+    study.formulas.push(...lesson.formulas);
+  }
+  if(state.aiStudy?.stagedId!==record.id){
+    state.aiPage={type:'plan'};
+    state.aiQuizAnswers={};
+    state.aiMessages=[];
+  }
+  state.aiQuizAnswers=record.progress||{};
+  state.aiStudy=study;
+  state.aiJobId=null;
+  state.aiPdfMeta=null;
+  state.view='ai-study';
+  render();
+}
+
+async function requestStagedLesson(button){
+  if(button.disabled) return;
+  const study=state.aiStudy;
+  const {unitIndex,topicIndex}=button.dataset;
+  const key=unitIndex+':'+topicIndex;
+  button.disabled=true;
+  const status=document.getElementById('stagedLessonStatus');
+  status.textContent='Generating lessons…';
+  try{
+    await stagedRequest('/'+study.stagedId+'/lessons','POST',{unitIndex:Number(unitIndex),topicIndex:Number(topicIndex)});
+    const record=await waitForStagedStudy(study.stagedId,item=>item.topics[key]&&item.topics[key].status!=='generating');
+    if(state.aiStudy===study) showStagedStudy(record);
+  }catch(error){status.textContent=error.message;}
+  finally{button.disabled=false;}
+}
+
+async function refreshStagedStudies(){
+  const panel=document.getElementById('stagedStudyPanel');
+  const list=document.getElementById('stagedStudyList');
+  panel.hidden=true;
+  list.replaceChildren();
+  document.getElementById('stagedStudyOptIn').checked=false;
+  try{
+    const version=authGeneration;
+    const status=await verifiedRequest('status');
+    if(version!==authGeneration||!status.enabled) return;
+    setVerifiedStudySession(status.user?status:null);
+    panel.hidden=false;
+    document.getElementById('verifiedStudySignIn').hidden=Boolean(status.user);
+    document.getElementById('verifiedStudySignOut').hidden=!status.user;
+    document.getElementById('stagedStudyChoice').hidden=!status.user;
+    verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:'';
+    if(!status.user) return;
+    const {studies}=await stagedRequest('');
+    for(const entry of studies){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=(entry.title||'Untitled syllabus')+' · '+entry.status;
+      button.addEventListener('click',async()=>{
+        button.disabled=true;
+        try{
+          const suffix='/'+entry.id;
+          let record=await stagedRequest(suffix);
+          if(['failed','interrupted'].includes(record.status)) await stagedRequest(suffix+'/retry','POST');
+          if(record.status!=='ready') record=await waitForStagedStudy(entry.id,item=>item.status!=='generating');
+          showStagedStudy(record);
+          document.getElementById('uploadModal').close();
+        }catch(error){document.getElementById('pdfUploadStatus').textContent=error.message;}
+        finally{button.disabled=false;}
+      });
+      const remove=document.createElement('button');
+      remove.type='button';
+      remove.textContent='Delete';
+      remove.setAttribute('aria-label','Delete '+(entry.title||'untitled syllabus'));
+      remove.addEventListener('click',async()=>{
+        if(!window.confirm('Delete this saved study, its source text, lessons, and quiz progress?')) return;
+        remove.disabled=true;
+        try{
+          await stagedRequest('/'+entry.id,'DELETE');
+          if(state.aiStudy?.stagedId===entry.id){
+            state.aiStudy=null;
+            state.aiQuizAnswers={};
+            state.aiMessages=[];
+            state.view='landing';
+            render();
+          }
+          await refreshStagedStudies();
+        }catch(error){verifiedStatus().textContent=error.message;}
+        finally{remove.disabled=false;}
+      });
+      const row=document.createElement('div');
+      row.append(button,remove);
+      list.append(row);
+    }
+  }catch{ /* Feature is hidden without a configured server and account session. */ }
+}
 
 async function handleStudyAuraQuestion(questionText){
   const q = String(questionText || '').trim();

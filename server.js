@@ -3000,6 +3000,7 @@ function chunkCallOpts(job, extra){
   return opts;
 }
 // Experimental authenticated API. Existing course and AURA routes retain their contracts.
+const verifiedAuth = require('./lib/verified-auth');
 const stagedStudyPath = process.env.XAMCODE_STAGED_STUDY_DIR;
 const stagedStudies = stagedStudyPath ? require('./lib/staged-studies').createStagedStudies({
   store: require('./lib/staged-study-store').createStudyStore(stagedStudyPath),
@@ -3052,12 +3053,14 @@ async function callStagedGemini(prompt) {
 
 async function handleStagedStudies(req, res, pathname, requestId) {
   res.setHeader('Cache-Control', 'no-store');
-  const auth = authSessionMod?.authenticateRequest(req);
-  if (!auth?.ok || auth.user.isGuest) return sendJson(res, auth?.ok ? 403 : (auth?.status || 401), {
-    error: auth?.error || 'Sign in to your account to access staged studies.'
-  }, requestId);
-  const owner = auth.user.id;
-  const match = /^\/api\/staged-studies(?:\/([a-f0-9-]{36})(?:\/(lessons|retry))?)?$/i.exec(pathname);
+  const session = verifiedAuth.sessionFrom(req);
+  if (!session) return sendJson(res, 401, { error: 'Verify your identity to access staged studies.' }, requestId);
+  if (req.headers['x-csrf-token'] !== session.csrfToken ||
+      (req.method !== 'GET' && req.headers.origin !== verifiedAuth.configuration()?.origin)) {
+    return sendJson(res, 403, { error: 'Invalid session protection token or origin.' }, requestId);
+  }
+  const owner = session.user.id;
+  const match = /^\/api\/staged-studies(?:\/([a-f0-9-]{36})(?:\/(lessons|retry|progress))?)?$/i.exec(pathname);
   if (!match) return sendJson(res, 404, { error: 'Study not found.' }, requestId);
   const [, id, action] = match;
   if (req.method === 'GET' && !action) {
@@ -3067,7 +3070,11 @@ async function handleStagedStudies(req, res, pathname, requestId) {
     await stagedStudies.delete(owner, id);
     return sendJson(res, 200, { deleted: true }, requestId);
   }
-  if (req.method === 'POST' && (!id || action)) {
+  if (req.method === 'PATCH' && action === 'progress') {
+    const body = await readJson(req, 2048, 'Answer is too large.');
+    return sendJson(res, 200, await stagedStudies.saveProgress(owner, id, body?.questionIndex, body?.answerIndex), requestId);
+  }
+  if (req.method === 'POST' && (!id || action === 'retry' || action === 'lessons')) {
     if (rateLimited(req)) return sendJson(res, 429, { error: 'Too many requests.' }, requestId);
     if (!id) {
       const body = await readJson(req, 20 * 1024 * 1024, 'PDF upload is too large.');
@@ -4000,6 +4007,13 @@ const server = http.createServer(async (req, res) => {
       const snap = quotaSnapshot();
       return sendJson(res, 200, { allowance: pdfAllowanceFor(req), keys: snap.keys, usableModels: snap.usableModels, totalModels: snap.totalModels, models: snap.models, note: snap.note, resetsAt: snap.resetsAt, requestId }, requestId);
     }
+    if (p.startsWith('/api/auth/verified/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'POST' && rateLimited(req)) return sendJson(res, 429, { error: 'Too many requests.' }, requestId);
+      return await verifiedAuth.handleVerifiedAuth(req, res, p,
+        request => readJson(request, 2048, 'Authentication request is too large.'),
+        (status, body) => sendJson(res, status, body, requestId));
+    }
     if (stagedStudies && (p === '/api/staged-studies' || p.startsWith('/api/staged-studies/'))) {
       return await handleStagedStudies(req, res, p, requestId);
     }
@@ -4455,6 +4469,7 @@ function compactOutlinePromptWithFingerprint(job, k){
    PHASE 4 MODULE EXPORTS — job queue infrastructure
    ============================================================ */
 module.exports = {
+  server: typeof server !== 'undefined' ? server : null,
   AIProviderManager: typeof AIProviderManager !== 'undefined' ? AIProviderManager : null,
   SUPABASE_URL: typeof SUPABASE_URL !== 'undefined' ? SUPABASE_URL : null,
   ANALYZE_STAGES: typeof ANALYZE_STAGES !== 'undefined' ? ANALYZE_STAGES : null,
