@@ -3011,6 +3011,8 @@ const stagedStore = cloudStudyOrigin
 const stagedStudies = stagedStore ? require('./lib/staged-studies').createStagedStudies({
   store: stagedStore,
   extract: (bytes, maxPages) => extractPdfPages(bytes, { maxPages, strict: true }),
+  ...(process.env.XAMCODE_SAVED_STUDY_LIMIT !== undefined
+    ? { savedStudyLimit: Number(process.env.XAMCODE_SAVED_STUDY_LIMIT) } : {}),
   maxTopicAttempts: Math.max(1, Math.min(5, Number(process.env.XAMCODE_TOPIC_ATTEMPTS) || 3)),
   generateOutline: (context, schema, section) => callStagedProvider(
     'Build a complete syllabus from these physical PDF pages. Use actual units, topics, and concepts in source order. ' +
@@ -3089,7 +3091,7 @@ async function handleStagedStudies(req, res, pathname, requestId) {
   if (!match) return sendJson(res, 404, { error: 'Study not found.' }, requestId);
   const [, id, action] = match;
   if (req.method === 'GET' && !action) {
-    return sendJson(res, 200, id ? await stagedStudies.get(owner, id) : { studies: await stagedStudies.list(owner), provider: stagedProviderStatus(), usage: await stagedStore.usage?.(owner) }, requestId);
+    return sendJson(res, 200, id ? await stagedStudies.get(owner, id) : { studies: await stagedStudies.list(owner), savedStudyLimit: stagedStudies.savedStudyLimit, provider: stagedProviderStatus(), usage: await stagedStore.usage?.(owner) }, requestId);
   }
   if (req.method === 'DELETE' && id && !action) {
     await stagedStudies.delete(owner, id);

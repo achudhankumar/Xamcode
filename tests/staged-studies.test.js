@@ -199,3 +199,25 @@ test('lesson context finds a later concept without exceeding its input budget', 
   assert.match(selected,/\[PDF PAGE 20\]/);
   assert.match(selected,/composite primary key/);
 });
+
+test('saved-study capacity is independent, explicit, and never evicts existing studies', async t => {
+  const directory=await mkdtemp(path.join(tmpdir(),'xc-library-cap-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const store=createStudyStore(directory);
+  const api=createStagedStudies({store,extract,generateOutline:async()=>outline,savedStudyLimit:2});
+  const ids=[];
+  for(let i=0;i<2;i++){
+    const {id}=await api.create('alice',pdfBase64);
+    ids.push(id);
+    await waitFor(()=>api.get('alice',id),record=>record.status==='ready');
+  }
+  await assert.rejects(api.create('alice',pdfBase64),{status:409,code:'STAGED_LIBRARY_FULL'});
+  assert.deepEqual((await api.list('alice')).map(item=>item.id).sort(),ids.sort());
+  const bob=await api.create('bob',pdfBase64);
+  assert.equal(bob.status,'generating');
+  await waitFor(()=>api.get('bob',bob.id),record=>record.status==='ready');
+  await api.delete('alice',ids[0]);
+  const {id}=await api.create('alice',pdfBase64);
+  await waitFor(()=>api.get('alice',id),record=>record.status==='ready');
+  assert.ok((await api.list('alice')).some(item=>item.id===ids[1]));
+});

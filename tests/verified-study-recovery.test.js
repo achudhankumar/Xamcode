@@ -206,6 +206,7 @@ test('verified sessions rotate and recover private study progress across actual 
       await page.setViewportSize({width:1280,height:800});
       await open(page);
       await verify(page,'alice@example.test');
+      await page.getByText(/Library: \d+\/50 saved studies\. Monthly PDF credits are separate\./).waitFor();
       await page.getByRole('button',{name:'Fresh database syllabus · ready',exact:true}).click();
       await page.getByRole('heading',{name:'Fresh database syllabus',exact:true}).waitFor();
       await page.locator('[data-ai-page="concept"][data-concept-index="0"]:visible').first().click();

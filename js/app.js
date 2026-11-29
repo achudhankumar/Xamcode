@@ -5747,12 +5747,16 @@ async function refreshStagedStudies(){
     document.getElementById('stagedStudyChoice').hidden=!status.user;
     verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:'';
     if(!status.user) return;
-    const {studies,provider,usage}=await stagedRequest('');
+    const {studies,provider,usage,savedStudyLimit}=await stagedRequest('');
+    const libraryMessage=Number.isInteger(savedStudyLimit)
+      ? `Library: ${studies.length}/${savedStudyLimit} saved studies. Monthly PDF credits are separate.` : '';
+    document.getElementById('stagedUsageStatus').textContent=libraryMessage;
     if(usage){
       const limits=window.XC.planCatalog.plans[0].allowances;
       document.getElementById('stagedUsageStatus').textContent=
         `Normal · ${usage.period.slice(0,7)} UTC · PDFs ${usage.used.pdfs}/${limits.pdfs} · Lessons ${usage.used.lessons}/${limits.lessons}`+
-        (usage.pending.pdfs+usage.pending.lessons ? ` · ${usage.pending.pdfs+usage.pending.lessons} in progress` : '');
+        (usage.pending.pdfs+usage.pending.lessons ? ` · ${usage.pending.pdfs+usage.pending.lessons} in progress` : '') +
+        (libraryMessage ? ' · '+libraryMessage : '');
     }
     document.getElementById('stagedStudyChoice').hidden=!provider?.configured;
     if(!provider?.configured) verifiedStatus().textContent+=' · AI provider is not configured. Saved studies are available.';
