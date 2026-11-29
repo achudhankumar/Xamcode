@@ -249,6 +249,28 @@ function accountButton(){
     </button>`;
 }
 
+function pricingView(){
+  const catalog=window.XC.planCatalog;
+  const amount=new Intl.NumberFormat('en-IN',{style:'currency',currency:catalog.currency,maximumFractionDigits:0});
+  return header()+`<main class="pricing-page">
+    <h1>XAMCODE plans</h1>
+    <p>Introductory monthly pricing. Paid checkout is currently unavailable.</p>
+    <div class="pricing-grid">${catalog.plans.map(plan=>`<article class="pricing-card${plan.id==='plus'?' pricing-recommended':''}">
+      <h2>${escapeHtml(plan.name)}</h2>
+      ${plan.id==='plus'?'<p class="pricing-note">Recommended for regular study</p>':''}
+      <p class="pricing-amount">${amount.format(plan.pricePaise/100)} <small>/ month</small></p>
+      <dl>
+        <div><dt>PDFs</dt><dd>${plan.allowances.pdfs}</dd></div>
+        <div><dt>Topic lessons</dt><dd>${plan.allowances.lessons}</dd></div>
+        <div><dt>AURA questions</dt><dd>${plan.allowances.aura}</dd></div>
+      </dl>
+      ${plan.id==='normal'?'<button type="button" class="btn-primary" data-open="upload">Open PDF tools</button>':'<p class="pricing-note">Planned subscription</p>'}
+    </article>`).join('')}</div>
+    <p>Each accepted PDF or split part can contain up to 100 pages. Staged topic allowances count completed lesson packages; reopening a saved lesson does not consume another.</p>
+    <p>AURA limits, paid renewals, taxes, and cancellation terms will be confirmed before checkout opens.</p>
+  </main>`+footer();
+}
+
 function header(){
   const activeView = state.view==='study'?'workspace':state.view==='formula'?'formulas':state.view;
   const navItem = (view,label) => `<button type="button" data-nav="${view}" class="${activeView===view?'active':''}" ${activeView===view?'aria-current="page"':''}>${label}</button>`;
@@ -263,6 +285,7 @@ function header(){
         ${navItem('workspace','WORKSPACE')}
         ${navItem('formulas','FORMULAS')}
         ${navItem('library','LIBRARY')}
+        ${navItem('pricing','PRICING')}
       </nav>
     </div>
     <div class="h-center">
@@ -288,6 +311,7 @@ function header(){
       ${navItem('workspace','WORKSPACE')}
       ${navItem('formulas','FORMULAS')}
       ${navItem('library','LIBRARY')}
+        ${navItem('pricing','PRICING')}
       <div style="padding:12px 16px;border-top:1px solid var(--line2);display:flex;gap:8px;">
         <button type="button" class="btn-primary" data-open="upload" style="flex:1;">Upload PDF ↗</button>
         <button type="button" class="btn-ghost" data-nav="workspace" style="flex:1;">Workspace</button>
@@ -3617,6 +3641,7 @@ function render(){
   app.innerHTML = state.view==='landing'?landingView():
                   state.view==='workspace'?workspaceViewInner():
                   state.view==='library'?libraryView():
+                  state.view==='pricing'?pricingView():
                   state.view==='ai-study'?aiStudyView():
                   state.view==='formulas'?formulasView():
                   state.view==='formula'?formulaStudyView():
@@ -5574,6 +5599,7 @@ function setVerifiedStudySession(next){
     render();
   }
   document.getElementById('stagedStudyList').replaceChildren();
+  document.getElementById('stagedUsageStatus').textContent='';
   document.getElementById('stagedStudyOptIn').checked=false;
 }
 
@@ -5721,7 +5747,13 @@ async function refreshStagedStudies(){
     document.getElementById('stagedStudyChoice').hidden=!status.user;
     verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:'';
     if(!status.user) return;
-    const {studies,provider}=await stagedRequest('');
+    const {studies,provider,usage}=await stagedRequest('');
+    if(usage){
+      const limits=window.XC.planCatalog.plans[0].allowances;
+      document.getElementById('stagedUsageStatus').textContent=
+        `Normal · ${usage.period.slice(0,7)} UTC · PDFs ${usage.used.pdfs}/${limits.pdfs} · Lessons ${usage.used.lessons}/${limits.lessons}`+
+        (usage.pending.pdfs+usage.pending.lessons ? ` · ${usage.pending.pdfs+usage.pending.lessons} in progress` : '');
+    }
     document.getElementById('stagedStudyChoice').hidden=!provider?.configured;
     if(!provider?.configured) verifiedStatus().textContent+=' · AI provider is not configured. Saved studies are available.';
     for(const entry of studies){

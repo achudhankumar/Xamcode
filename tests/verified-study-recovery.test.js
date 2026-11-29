@@ -196,6 +196,14 @@ test('verified sessions rotate and recover private study progress across actual 
         await tab.locator('#verifiedStudyVerify').click();
         await tab.getByText('Signed in as '+email,{exact:true}).waitFor();
       };
+      await page.goto(origin,{waitUntil:'domcontentloaded'});
+      await page.getByRole('button',{name:'PRICING',exact:true}).first().click();
+      await page.getByRole('heading',{name:'XAMCODE plans'}).waitFor();
+      assert.equal(await page.locator('.pricing-card').count(),4);
+      for(const price of ['₹0','₹199','₹399','₹799']) assert.ok((await page.locator('.pricing-grid').innerText()).includes(price));
+      await page.setViewportSize({width:390,height:844});
+      assert.ok(await page.locator('.pricing-grid').evaluate(grid=>grid.scrollWidth<=grid.clientWidth+1));
+      await page.setViewportSize({width:1280,height:800});
       await open(page);
       await verify(page,'alice@example.test');
       await page.getByRole('button',{name:'Fresh database syllabus · ready',exact:true}).click();

@@ -119,3 +119,83 @@ test('interrupted topic can recover and provider failures keep the existing syll
   await second.lesson('alice', id, 0, 0);
   assert.equal(calls, 2);
 });
+
+test('bounded batches preserve 9, 15 and 25 concepts and resume from the last successful checkpoint', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'xc-staged-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const count of [9, 15, 25]) {
+    const store = createStudyStore(directory);
+    const input = structuredClone(outline);
+    const titles = Array.from({length:count}, (_,i) => 'Concept '+(i+1));
+    input.units[0].topics[0].conceptTitles = titles;
+    let fail = true;
+    const calls = [];
+    const api = createStagedStudies({store, extract, generateOutline:async()=>input,
+      async generateLesson({topic}) {
+        calls.push(topic.conceptTitles);
+        if (calls.length===2 && fail) { fail=false; throw Object.assign(new Error('Test provider failure'),{status:503}); }
+        return {concepts:topic.conceptTitles.map(title=>({title,sourcePage:'Page 1'})),
+          questions:topic.conceptTitles.map((_,conceptIndex)=>({conceptIndex})),
+          flashcards:topic.conceptTitles.map((_,conceptIndex)=>({conceptIndex})),formulas:[]};
+      }
+    });
+    const {id}=await api.create('alice',pdfBase64);
+    await waitFor(()=>api.get('alice',id), record=>record.status==='ready');
+    await api.lesson('alice',id,0,0);
+    const failed=await waitFor(()=>api.get('alice',id), record=>record.topics['0:0']?.status==='failed');
+    assert.equal(failed.topics['0:0'].batches, undefined);
+    await api.lesson('alice',id,0,0);
+    const ready=await waitFor(()=>api.get('alice',id), record=>record.topics['0:0']?.status==='ready');
+    assert.deepEqual(ready.topics['0:0'].lesson.concepts.map(c=>c.title),titles);
+    assert.deepEqual(ready.topics['0:0'].lesson.questions.map(q=>q.conceptIndex),titles.map((_,i)=>i));
+    assert.deepEqual(calls[1],calls[2]);
+    assert.equal(calls.filter(batch=>batch.includes(titles[0])).length,1);
+    assert.ok(calls.every(batch=>batch.length<=4));
+  }
+});
+
+test('26 valid topics remain available after generating the first 24', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'xc-staged-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const input=structuredClone(outline);
+  input.units[0].topics=Array.from({length:26},(_,i)=>({
+    ...input.units[0].topics[0],title:'Lecture '+(i+1)
+  }));
+  const api=createStagedStudies({store:createStudyStore(directory),generateOutline:async()=>input,
+    extract:async()=>({numPages:1,pages:[{text:input.units[0].topics.map(topic=>topic.title).join('\n')}]}),
+    generateLesson:async({topic})=>({concepts:topic.conceptTitles.map(title=>({title}))})
+  });
+  const {id}=await api.create('alice',pdfBase64);
+  await waitFor(()=>api.get('alice',id), record=>record.status==='ready');
+  for(let i=0;i<26;i++){
+    await api.lesson('alice',id,0,i);
+    await waitFor(()=>api.get('alice',id),record=>record.topics['0:'+i].status==='ready');
+  }
+  assert.equal(Object.keys((await api.get('alice',id)).topics).length,26);
+});
+
+test('outline contexts keep all 100 page texts including headings late on long pages', () => {
+  const {outlineContexts}=require('../lib/staged-syllabus');
+  const pages=Array.from({length:100},(_,i)=>({number:i+1,
+    text:'Opening sentence.\n'+'middle paragraph\n'.repeat(i===49?4000:30)+
+      'Chapter '+(i+1)+': Final heading on physical page '+(i+1)}));
+  const contexts=outlineContexts(pages);
+  const all=contexts.join('\n\n');
+  assert.ok(contexts.length>1);
+  assert.ok(contexts.every(context=>context.length<=48000));
+  for(const page of pages){
+    assert.ok(all.includes('[PDF PAGE '+page.number+']'));
+    assert.ok(all.includes('Final heading on physical page '+page.number));
+  }
+  assert.equal((all.match(/middle paragraph/g)||[]).length,99*30+4000);
+});
+
+test('lesson context finds a later concept without exceeding its input budget', () => {
+  const {lessonSourceContext}=require('../lib/staged-lesson-batches');
+  const pages=Array.from({length:10},(_,i)=>({number:11+i,text:'Other data. '.repeat(300)}));
+  pages[9].text+=' A composite primary key identifies records by multiple attributes.';
+  const selected=lessonSourceContext(pages,['Composite primary key'],2500);
+  assert.ok(selected.length<=2500);
+  assert.match(selected,/\[PDF PAGE 20\]/);
+  assert.match(selected,/composite primary key/);
+});

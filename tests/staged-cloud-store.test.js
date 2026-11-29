@@ -76,3 +76,27 @@ test('cloud adapter scopes revisions and prevents duplicate provider work across
   await assert.rejects(a.put(before),{status:409});
   assert.equal(await a.get(alice,id),null);
 });
+
+test('cloud usage passes centralized limits and makes allowance errors explicit', async () => {
+  const catalog = require('../js/plan-catalog');
+  assert.deepEqual(catalog.plans.map(plan=>[plan.pricePaise,...Object.values(plan.allowances)]),
+    [[0,5,10,20],[19900,15,50,100],[39900,40,150,300],[79900,100,400,800]]);
+  const owner='verified_'+'a'.repeat(64);
+  const id=randomUUID();
+  const requests=[];
+  const store=createCloudStudyStore({origin:'https://test.example.test',key:'sb_secret_fixture',enforceUsage:true,
+    fetcher:async(url,options)=>{
+      requests.push({url,...JSON.parse(options.body)});
+      if(requests.length===3) return new Response('{}',{status:429});
+      return Response.json([{revision:requests.length}]);
+    }});
+  const record={owner,id,version:1,pages:[],topics:{},leaseUntil:Date.now()+1000};
+  for(const action of ['reserve','complete']){
+    await store.put(record,{kind:'pdfs',operation:'outline',limit:catalog.plans[0].allowances.pdfs,action});
+  }
+  assert.ok(requests.every(request=>request.url.includes('/rpc/xc_commit_staged_usage')));
+  assert.deepEqual(requests.map(request=>[request.p_owner,request.p_operation,request.p_limit,request.p_revision]),
+    [[owner,id+':outline',5,null],[owner,id+':outline',5,1]]);
+  await assert.rejects(store.put(record,{kind:'lessons',operation:'0:1',limit:10,action:'reserve'}),{status:429});
+  assert.equal(record._revision,2);
+});
