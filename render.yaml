@@ -11,8 +11,8 @@
 #     spec and can outlast a client-side timeout.
 #   * Spins down after 15 minutes idle; ~1 minute to wake. The first visitor
 #     after a quiet period waits for it.
-#   * Local files are wiped on every redeploy. Harmless here — the server is
-#     stateless and all learner progress lives in each browser's localStorage.
+#   * Local files do not survive redeploys. Staged studies require external
+#     storage or a separately configured persistent volume.
 #   * The real ceiling is your Gemini free-tier quota, not the host. Each AURA
 #     question and each PDF analysis spends from the same daily allowance, and
 #     a free key can be capped around 20 requests/day. Budget accordingly.
@@ -22,9 +22,7 @@ services:
     runtime: node
     region: oregon
     plan: free
-    # XamCode AI has zero runtime dependencies — server.js uses only Node
-    # builtins — so there is genuinely nothing to install.
-    buildCommand: 'echo "No build step: XamCode AI has no npm dependencies"'
+    buildCommand: npm ci --omit=dev
     startCommand: node server.js
     # /api/health is a real endpoint that returns JSON; "/" would also pass
     # but would not tell us the AI layer is alive.
@@ -35,6 +33,8 @@ services:
       # traffic to it, so every request would time out.
       - key: NODE_ENV
         value: production
+      - key: XAMCODE_STAGED_PUBLIC_RELEASE
+        value: "false"
       - key: HOST
         value: 0.0.0.0
       # Exactly one trusted proxy sits in front, so trust X-Forwarded-For

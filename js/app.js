@@ -2184,16 +2184,12 @@ return aiStudyView();}
           ${vaathiyarIntuitionBanner({ title: concept.title, explanation: concept.explanation || concept.summary, cheatcode: concept.cheatCode, keyPoints: concept.keyPoints, vaathiyar: concept.vaathiyar })}
         </section>
 
-        ${renderSourceGroundingFooter({ title: concept.title, sourcePage: concept.sourcePage || (conceptIndex + 1), sourceParagraph: concept.sourceParagraph || ((conceptIndex % 4) + 1), sourceAnchor: concept.sourceAnchor, sourceExcerpt: concept.sourceExcerpt, explanation: concept.explanation || concept.summary })}
+        ${study.stagedId ? `<footer class="panel source-grounding-footer" id="sourceGroundingFooter">
+          ${/^Page \d+$/i.test(concept.sourcePage) ? `<p>Verified excerpt · ${escapeHtml(concept.sourcePage)}</p><blockquote>${escapeHtml(concept.sourceExcerpt)}</blockquote>` : '<p>No excerpt could be verified for this lesson.</p>'}
+        </footer>` : renderSourceGroundingFooter({ title: concept.title, sourcePage: concept.sourcePage || (conceptIndex + 1), sourceParagraph: concept.sourceParagraph || ((conceptIndex % 4) + 1), sourceAnchor: concept.sourceAnchor, sourceExcerpt: concept.sourceExcerpt, explanation: concept.explanation || concept.summary })}
 
         <div class="study-tabs" style="margin-top:8px">
-          <button type="button" class="study-tab ${state.aiLessonMode==='crash'?'active':''}" data-ai-mode="crash">📺 Visual</button>
-          ${isAlgo?`<button type="button" class="study-tab ${state.aiLessonMode==='sim'?'active':''}" data-ai-mode="sim">🎮 Simulator</button>`:''}
-          <button type="button" class="study-tab ${state.aiLessonMode==='cheat'?'active':''}" data-ai-mode="cheat">🎯 CheatCode</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='solve'?'active':''}" data-ai-mode="solve">🔧 Worked Example</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='compare'?'active':''}" data-ai-mode="compare">⚖️ Compare</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='life'?'active':''}" data-ai-mode="life">🌍 Real-Life</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='eli5'?'active':''}" data-ai-mode="eli5">🧠 ELI5</button>
+          ${lessonModes.map(([mode,label])=>`<button type="button" class="study-tab ${state.aiLessonMode===mode?'active':''}" aria-pressed="${state.aiLessonMode===mode}" data-ai-mode="${mode}">${escapeHtml(label)}</button>`).join('')}
         </div>
 
         <div class="ai-lesson-pagination">
@@ -2250,7 +2246,7 @@ return aiStudyView();}
         }).join(''):'<div class="ai-empty-state">Ask about a concept, request another explanation, or check your understanding.</div>'}${state.aiChatBusy?'<div class="ai-chat-message" role="status"><small>AURA AI</small>Thinking about your study…</div>':''}</div><form class="ai-chat-form" id="aiChatForm"><input name="question" type="text" maxlength="1200" placeholder="Ask a question about this PDF…" aria-label="Ask a question about this PDF" required ${state.aiChatBusy?'disabled':''}><button type="submit" ${state.aiChatBusy?'disabled':''}>Ask</button></form><div class="ai-study-notice">If the PDF does not provide enough detail, AURA AI will say so.</div></section>`;
   }else{
     pageTitle='Formulas';
-    content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Formulas</span></div><section class="ai-page-hero"><div class="panel-tag">REFERENCE · ${study.formulas.length} ITEMS</div><h1>Formulas from your PDF.</h1><p>Key expressions identified in your document, with a plain-language explanation.</p></section>${study.formulas.length?`<div class="ai-formula-grid">${study.formulas.map(formula=>`<article class="ai-formula-card ai-detail-card"><h3>${escapeHtml(formula.name)}</h3><code>${escapeHtml(formula.expression)}</code><p>${escapeHtml(formula.meaning)}</p></article>`).join('')}</div>`:'<section class="ai-detail-card"><p>No formulas were identified in this document.</p></section>'}`;
+    content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Formulas</span></div><section class="ai-page-hero"><div class="panel-tag">REFERENCE · ${study.formulas.length} ITEMS</div><h1>Formulas from your PDF.</h1><p>Key expressions identified in your document, with a plain-language explanation.</p></section>${study.formulas.length?`<div class="ai-formula-grid">${study.formulas.map(formula=>`<article class="ai-formula-card ai-detail-card"><h3>${escapeHtml(formula.name)}</h3><code>${escapeHtml(formula.expression)}</code><p>${escapeHtml(formula.meaning)}</p></article>`).join('')}</div>`:'<section class="ai-detail-card"><p>No formulas are available from the lessons generated so far.</p></section>'}`;
   }
 
   const outline=`<aside class="tree">
@@ -2283,7 +2279,7 @@ return aiStudyView();}
       ${aiStudyPageButton('plan','<span aria-hidden="true">⌂</span> Course Overview',{},`tree-sub-btn ${page.type==='plan'?'active':''}`)}
       ${aiStudyPageButton('quiz',`Practice · ${study.questions.length} Q`,{},`tree-sub-btn ${page.type==='quiz'?'active':''}`)}
       ${aiStudyPageButton('flashcards','Flashcards',{},`tree-sub-btn ${page.type==='flashcards'?'active':''}`)}
-      ${study.formulas&&study.formulas.length?aiStudyPageButton('formulas',`Formulas (${study.formulas.length})`,{}, `tree-sub-btn ${page.type==='formulas'?'active':''}`):''}
+      ${(study.stagedId||study.formulas?.length)?aiStudyPageButton('formulas',`Formulas (${study.formulas.length})`,{}, `tree-sub-btn ${page.type==='formulas'?'active':''}`):''}
       ${aiStudyPageButton('ask','Ask AURA AI',{},`tree-sub-btn ${page.type==='ask'?'active':''}`)}
     </div>
   </aside>`;
@@ -3925,6 +3921,7 @@ document.addEventListener('click', async (e)=>{
   if(stagedLesson){void requestStagedLesson(stagedLesson);return;}
   const aiPage=e.target.closest('[data-ai-page]');
   if(aiPage){
+    state.studyAuraMessages=[];
     const type=aiPage.dataset.aiPage;
     stopAIVisualAutoplay();
     state.aiPage={
@@ -5571,6 +5568,7 @@ function setVerifiedStudySession(next){
   if(state.aiStudy?.stagedId){
     state.aiStudy=null;
     state.aiMessages=[];
+    state.studyAuraMessages=[];
     state.aiQuizAnswers={};
     if(state.view==='ai-study') state.view='landing';
     render();
@@ -5723,7 +5721,9 @@ async function refreshStagedStudies(){
     document.getElementById('stagedStudyChoice').hidden=!status.user;
     verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:'';
     if(!status.user) return;
-    const {studies}=await stagedRequest('');
+    const {studies,provider}=await stagedRequest('');
+    document.getElementById('stagedStudyChoice').hidden=!provider?.configured;
+    if(!provider?.configured) verifiedStatus().textContent+=' · AI provider is not configured. Saved studies are available.';
     for(const entry of studies){
       const button=document.createElement('button');
       button.type='button';
@@ -5770,7 +5770,9 @@ async function refreshStagedStudies(){
 async function handleStudyAuraQuestion(questionText){
   const q = String(questionText || '').trim();
   if(!q) return;
-  const c = getTopic(state.topicIdx) || {};
+  const studyConcept=state.view==='ai-study'&&state.aiPage?.type==='concept'
+    ? state.aiStudy?.concepts[state.aiPage.conceptIndex] : null;
+  const c = studyConcept || getTopic(state.topicIdx) || {};
   const tTitle = c.title || 'Active Topic';
   if(!Array.isArray(state.studyAuraMessages) || !state.studyAuraMessages.length){
     state.studyAuraMessages = [{
@@ -5779,15 +5781,21 @@ async function handleStudyAuraQuestion(questionText){
     }];
   }
   state.studyAuraMessages.push({ role: 'user', text: q });
-  const cc = c.cheatcode || CHEATCODES[c.id] || {};
+  const cc = c.cheatCode || c.cheatcode || CHEATCODES[c.id] || {};
   let reply = '';
   if(/cheatcode|30-second|30s/i.test(q)){
     reply = '🎯 30s CheatCode for ' + tTitle + ': ' + (cc.oneLine || c.explanation || '') + ' | Analogy: ' + (cc.like || '') + ' | Watch out for: ' + (cc.wrong || 'skipping boundary checks');
+  } else if(/fail|causality|drop/i.test(q)&&studyConcept){
+    reply = 'This lesson does not verify a failure scenario. Review the cited source before drawing a conclusion.';
   } else if(/fail|causality|drop/i.test(q)){
     const step0 = (c.steps && c.steps[0]) || {};
     const node0 = (step0.nodes && step0.nodes[0]) || {};
     reply = '⚡ Failure Causality in ' + tTitle + ': ' + (node0.failureImpact || ('If the primary stage (' + (node0.label || tTitle) + ') fails, downstream state transitions stall and boundary assertions fail.')) + ' Always verify: ' + (cc.right || (c.keyPoints && c.keyPoints[0]) || '');
   } else {
+    if(studyConcept&&/^Page \d+$/i.test(c.sourcePage)){
+      reply = 'Vaathiyaar breakdown (' + tTitle + '): ' + (c.explanation || '') +
+        ' Verified excerpt (' + c.sourcePage + '): “' + c.sourceExcerpt + '”';
+    }else
     reply = '👨‍🏫 Vaathiyar Breakdown (' + tTitle + '): ' + (c.explanation || '') + (cc.like ? ' Think of it like: ' + cc.like + '.' : '') + (c.pdfQuote ? ' Grounded Excerpt: "' + c.pdfQuote + '" (' + (c.pdfPage || 'Document') + ').' : '');
   }
   state.studyAuraMessages.push({ role: 'aura', text: reply });

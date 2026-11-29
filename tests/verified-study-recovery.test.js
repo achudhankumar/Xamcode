@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, rm, writeFile, readFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
@@ -31,6 +31,8 @@ test('verified sessions rotate and recover private study progress across actual 
     }}}
   };
   await store.put(stored);
+  const callsFile=path.join(directory,'provider-calls');
+  const mockFixture=path.join(__dirname,'fixtures','staged-gemini.cjs');
   let child;
   async function stop(){
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -41,6 +43,15 @@ test('verified sessions rotate and recover private study progress across actual 
   async function start(){
     const script = `
       global.fetch=async (url, options)=>{
+        const nvidia=String(url)==='https://integrate.api.nvidia.com/v1/chat/completions';
+        if(nvidia||String(url).startsWith('https://generativelanguage.googleapis.com/')){
+          const request=JSON.parse(options.body);
+          if(nvidia&&options.headers.Authorization!=='Bearer mock-nvidia') throw Error('missing NVIDIA credentials');
+          const prompt=nvidia?request.messages.at(-1).content:request.contents[0].parts[0].text;
+          const {stage,data}=require(${JSON.stringify(mockFixture)})(prompt);
+          require('node:fs').appendFileSync(${JSON.stringify(callsFile)},stage+'\\n');
+          return Response.json(nvidia?{choices:[{message:{content:JSON.stringify(data)}}]}:{output_text:JSON.stringify(data)});
+        }
         if(url!=='${provider}/auth/v1/verify') throw new Error('Network disabled');
         const {email,token}=JSON.parse(options.body);
         const id=email==='alice@example.test'?'${aliceId}':email==='bob@example.test'?'${bobId}':null;
@@ -53,7 +64,9 @@ test('verified sessions rotate and recover private study progress across actual 
       cwd:path.join(__dirname,'..'),stdio:'ignore',
       env:{...process.env,PORT:String(port),HOST:'127.0.0.1',NODE_ENV:'test',
         XAMCODE_STAGED_STUDY_DIR:directory,XAMCODE_VERIFIED_AUTH_URL:provider,
-        XAMCODE_VERIFIED_AUTH_ORIGIN:origin,XAMCODE_VERIFIED_AUTH_KEY:'mock-provider-key'}
+        XAMCODE_VERIFIED_AUTH_ORIGIN:origin,XAMCODE_VERIFIED_AUTH_KEY:'mock-provider-key',GEMINI_API_KEY:'mock-gemini',
+        XAMCODE_STAGED_AI_PROVIDER:process.env.XAMCODE_TEST_NVIDIA==='true'?'nvidia':'gemini',
+        NVIDIA_API_KEY:'mock-nvidia',NVIDIA_MODEL:'mock-nim-model'}
     });
     for(let i=0;i<80;i++){
       if(child.exitCode!==null) assert.fail('Local server exited: '+child.exitCode);
@@ -106,6 +119,36 @@ test('verified sessions rotate and recover private study progress across actual 
     body:{questionIndex:0,answerIndex:1}})).status,403);
   assert.equal((await request(route+'/progress',{method:'PATCH',session:alice,body:{questionIndex:0,answerIndex:1}})).status,200);
 
+  const pdf=await readFile(path.join(__dirname,'../fixtures/database-systems.pdf'));
+  const upload=await request('/api/staged-studies',{method:'POST',session:alice,body:{pdfBase64:pdf.toString('base64')}});
+  assert.equal(upload.status,202,await upload.clone().text());
+  const freshId=(await upload.json()).id;
+  const freshRoute='/api/staged-studies/'+freshId;
+  async function waitForFresh(session, condition){
+    for(let i=0;i<100;i++){
+      const response=await request(freshRoute,{session});
+      assert.equal(response.status,200);
+      const study=await response.json();
+      if(condition(study)) return study;
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+    assert.fail('Fresh generation did not finish');
+  }
+  const course=await waitForFresh(alice,record=>record.status!=='generating');
+  assert.equal(course.status,'ready',course.error);
+  assert.deepEqual(course.topics,{});
+  assert.equal(course.syllabus.units[0].topics[0].issue,null);
+  assert.equal(await readFile(callsFile,'utf8'),'outline\n');
+  const topicRequest={method:'POST',session:alice,body:{unitIndex:0,topicIndex:0}};
+  assert.equal((await request(freshRoute+'/lessons',topicRequest)).status,202);
+  const generated=await waitForFresh(alice,record=>record.topics['0:0']?.status!=='generating');
+  assert.equal(generated.topics['0:0'].status,'ready',generated.topics['0:0'].error);
+  assert.equal(generated.topics['0:0'].lesson.concepts[0].sourcePage,'Page 1');
+  assert.equal((await request(freshRoute+'/lessons',topicRequest)).status,202);
+  assert.equal(await readFile(callsFile,'utf8'),'outline\nlesson\nbank\n');
+  assert.equal((await request(freshRoute+'/progress',{method:'PATCH',session:alice,
+    body:{questionIndex:0,answerIndex:1}})).status,200);
+
   const bob=await signIn('bob@example.test');
   assert.notEqual(bob.user.id,owner);
   for(const [url,method,body] of [[route,'GET'],[route+'/lessons','POST',{unitIndex:0,topicIndex:0}],
@@ -132,6 +175,9 @@ test('verified sessions rotate and recover private study progress across actual 
   assert.equal(study.topics['0:0'].lesson.concepts[0].title,'Selection');
   assert.deepEqual(study.progress,{0:1});
   assert.equal(study.pages,undefined);
+  const fresh=await waitForFresh(recovered, item=>item.status==='ready');
+  assert.deepEqual(fresh.progress,{0:1});
+  assert.equal(fresh.topics['0:0'].lesson.concepts[0].title,'Primary keys');
   if(process.env.XAMCODE_TEST_EDGE==='true'){
     const {chromium}=require('playwright');
     const browser=await chromium.launch({channel:'msedge',headless:true});
@@ -152,6 +198,29 @@ test('verified sessions rotate and recover private study progress across actual 
       };
       await open(page);
       await verify(page,'alice@example.test');
+      await page.getByRole('button',{name:'Fresh database syllabus · ready',exact:true}).click();
+      await page.getByRole('heading',{name:'Fresh database syllabus',exact:true}).waitFor();
+      await page.locator('[data-ai-page="concept"][data-concept-index="0"]:visible').first().click();
+      const modes=['crash','compare','solve','life','history','flash','cheat','exam','eli5'];
+      for(const mode of modes){
+        const button=page.locator('.study-tabs [data-ai-mode="'+mode+'"]');
+        await button.click();
+        assert.equal(await button.getAttribute('aria-pressed'),'true');
+        if(mode==='flash'){
+          await page.locator('.ai-flashcard[data-ai-concept-flip]').click();
+          await page.getByText('Key answer 0',{exact:true}).waitFor();
+        }
+      }
+      await page.locator('#sourceGroundingFooter').getByText('Verified excerpt · Page 1').waitFor();
+      assert.doesNotMatch(await page.locator('#sourceGroundingFooter').innerText(),/Paragraph|Zero Extraneous/);
+      await page.getByRole('button',{name:'Vaathiyar Intuition'}).click();
+      await page.locator('#auraChatPane').getByText(/Verified excerpt \(Page 1\)/).waitFor();
+      assert.ok(await page.locator('[data-ai-answer="0:1"].selected').count());
+      await page.locator('[data-ai-answer="0:0"]:visible').first().click();
+      await page.locator('[data-ai-answer="0:0"].selected').first().waitFor();
+      await page.locator('[data-ai-page="formulas"]:visible').first().click();
+      await page.getByRole('heading',{name:'Formulas from your PDF.'}).waitFor();
+      await page.locator('[data-open="upload"]:visible').first().click();
       await page.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).click();
       await page.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor();
       const second=await context.newPage();
