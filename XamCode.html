@@ -215,6 +215,13 @@
         <p id="verifiedStudyStatus" role="status"></p>
         <label id="stagedStudyChoice" hidden><input type="checkbox" id="stagedStudyOptIn"> Build a syllabus first and generate lessons on demand</label>
         <p id="stagedUsageStatus" role="status"></p>
+        <section id="stagedInvitePanel" hidden>
+          <h3>Invite &amp; Earn</h3>
+          <p>Earn one PDF credit when an eligible new student verifies their email. Up to three per UTC month, valid for 30 days.</p>
+          <label>Invite link <input id="stagedInviteLink" type="url" readonly></label>
+          <button id="stagedInviteCopy" type="button">Copy link</button>
+          <ul id="stagedInviteHistory"></ul>
+        </section>
         <div id="stagedStudyList" aria-label="Saved staged studies"></div>
       </fieldset>
       <label class="ai-field-label" for="studyLevel">How should we explain it?</label>

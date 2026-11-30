@@ -183,7 +183,22 @@ test('verified sessions rotate and recover private study progress across actual 
     const browser=await chromium.launch({channel:'msedge',headless:true});
     try{
       const context=await browser.newContext();
-      await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const invite=origin+'/?ref='+randomUUID();
+      await context.route('**/*',async route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!==origin) return route.abort();
+        if(url.pathname==='/api/staged-studies'&&route.request().method()==='GET'){
+          const response=await route.fetch();
+          if(!response.ok()) return route.fulfill({response});
+          const payload=await response.json();
+          return route.fulfill({response,json:{...payload,
+            referralsEnabled:payload.studies.some(study=>study.title==='Fresh database syllabus')}});
+        }
+        if(url.pathname==='/api/staged-studies/referrals'){
+          return route.fulfill({json:{link:invite,credits:[{state:'available',expiresAt:'2026-12-29T00:00:00Z'}]}});
+        }
+        return route.continue();
+      });
       const page=await context.newPage();
       page.setDefaultTimeout(5000);
       const open=async tab=>{
@@ -206,6 +221,9 @@ test('verified sessions rotate and recover private study progress across actual 
       await page.setViewportSize({width:1280,height:800});
       await open(page);
       await verify(page,'alice@example.test');
+      await page.getByRole('heading',{name:'Invite & Earn'}).waitFor();
+      assert.equal(await page.locator('#stagedInviteLink').inputValue(),invite);
+      await page.getByText('available · expires 2026-12-29 UTC',{exact:true}).waitFor();
       await page.getByText(/Library: \d+\/50 saved studies\. Monthly PDF credits are separate\./).waitFor();
       await page.getByRole('button',{name:'Fresh database syllabus · ready',exact:true}).click();
       await page.getByRole('heading',{name:'Fresh database syllabus',exact:true}).waitFor();
@@ -238,6 +256,8 @@ test('verified sessions rotate and recover private study progress across actual 
       await second.locator('#verifiedStudySignOut').click();
       await page.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor({state:'hidden'});
       await verify(second,'bob@example.test');
+      assert.equal(await second.locator('#stagedInvitePanel').isVisible(),false);
+      assert.equal(await second.locator('#stagedInviteLink').inputValue(),'');
       assert.equal(await second.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).count(),0);
       await second.locator('#verifiedStudySignOut').click();
       await verify(second,'alice@example.test');

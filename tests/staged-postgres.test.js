@@ -12,7 +12,9 @@ const migrationDir = path.join(__dirname, '../supabase/migrations');
 const migrations = [
   '20261130000000_staged_studies.sql',
   '20261130010000_staged_usage.sql',
-  '20261130020000_staged_library_limit.sql'
+  '20261130020000_staged_library_limit.sql',
+  '20261130030000_staged_referrals.sql',
+  '20261130040000_sandbox_subscriptions.sql'
 ];
 
 test('actual PostgreSQL enforces staged quota, revisions, roles and two-month retention', { skip: !pglite }, async () => {
@@ -87,10 +89,55 @@ test('actual PostgreSQL enforces staged quota, revisions, roles and two-month re
     await assert.rejects(reserve(randomUUID(),{cap:10}),{code:'PT409',message:'STAGED_LIBRARY_FULL'});
     await db.query('delete from public.xc_staged_studies where owner=$1 and id=$2',[alice,second[0]]);
     await assert.rejects(reserve(randomUUID()),{code:'PT429'});
+    const profile=async owner=>(await scalar('select public.xc_referral_profile($1)',[owner]))[0];
+    const award=async (code, claimant, digest)=>
+      (await scalar('select public.xc_award_referral($1,$2,$3)',[code,claimant,digest]))[0].awarded;
+    const invite=(await profile(alice)).code;
+    assert.equal((await profile(alice)).code,invite);
+    assert.equal(await award(invite,alice,'1'.repeat(64)),false);
+    const claimants=['d','e','f','0'].map(c=>'verified_'+c.repeat(64));
+    assert.equal(await award(invite,claimants[0],'1'.repeat(64)),true);
+    assert.equal(await award(invite,claimants[0],'2'.repeat(64)),false);
+    assert.equal(await award(invite,claimants[1],'1'.repeat(64)),false);
+    assert.equal(await award(invite,claimants[1],'2'.repeat(64)),true);
+    assert.equal(await award(invite,claimants[2],'3'.repeat(64)),true);
+    assert.equal(await award(invite,claimants[3],'4'.repeat(64)),false);
+    await db.query("update public.xc_referral_awards set expires_at=now()-interval '1 hour' where claimant=$1",[claimants[0]]);
+    const referralPdf=randomUUID();
+    await reserve(referralPdf);
+    await commit({id:referralPdf,revision:1,action:'release'});
+    await reserve(referralPdf,{revision:2});
+    await finish(referralPdf,3);
+    assert.deepEqual((await profile(alice)).credits.map(x=>x.state).sort(),['available','expired','used']);
+    const overdue=randomUUID();
+    await reserve(overdue,{expires:Date.now()-1000});
+    await assert.rejects(finish(overdue),{code:'PT409'});
+    const retry=randomUUID();
+    await reserve(retry);
+    await finish(retry);
+    await assert.rejects(reserve(randomUUID()),{code:'PT429'});
+    await db.exec('reset role; set role authenticated;');
+    await assert.rejects(db.query('select * from public.xc_referral_awards'),{code:'42501'});
+    await assert.rejects(profile(alice),{code:'42501'});
+    await db.exec('reset role;');
+    await db.exec('set role service_role;');
+    await db.query(`insert into public.xc_sandbox_subscriptions(subscription_id,owner,plan,provider_plan,price_paise)
+      values('sub_fixture',$1,'pro','plan_fixture',19900)`,[alice]);
+    const now=Math.floor(Date.now()/1000);
+    const event={eventId:'payment1',digest:'digest1',subscriptionId:'sub_fixture',providerPlan:'plan_fixture',
+      status:'charged',occurredAt:now,paymentId:'pay_fixture',amountPaise:19900,start:now-5,end:now+1000};
+    const apply=async data=>(await scalar('select public.xc_apply_sandbox_subscription_event($1)',[data]))[0].applied;
+    assert.equal(await apply({...event,amountPaise:1}),false);
+    assert.equal(await apply(event),true);
+    assert.equal(await apply({...event,eventId:'replay',digest:'different'}),false);
+    assert.equal(await apply({eventId:'cancel',digest:'digest2',subscriptionId:event.subscriptionId,
+      providerPlan:event.providerPlan,status:'cancelled',occurredAt:now+1}),true);
+    assert.equal(await apply({...event,eventId:'older',digest:'digest3',paymentId:'pay_older',end:now+5000}),false);
+    assert.equal(await scalar("select status from public.xc_sandbox_subscriptions where subscription_id='sub_fixture'"),'cancelled');
     await db.close();
     db = new PGlite(dir);
     assert.equal(await readCached(),4);
-    assert.equal(await scalar("select count(*)::int from public.xc_staged_usage where owner=$1 and kind='pdfs' and state='completed'",[alice]),10);
+    assert.equal(await scalar("select count(*)::int from public.xc_staged_usage where owner=$1 and kind='pdfs' and state='completed'",[alice]),12);
   } finally {
     await db.close();
     await rm(dir,{recursive:true,force:true});
@@ -149,6 +196,12 @@ test('two native PostgreSQL sessions race for one remaining PDF credit', {
     await first.query('commit');
     await candidate;
     assert.equal((await first.query('select id from public.xc_staged_studies where id=$1',[loser])).rowCount,0);
+    const invite=(await first.query('select public.xc_referral_profile($1) as profile',[owner])).rows[0].profile[0].code;
+    const claimant='verified_'+'d'.repeat(64);
+    const award=(client)=>client.query('select public.xc_award_referral($1,$2,$3) as outcome',
+      [invite,claimant,'a'.repeat(64)]);
+    const awards=await Promise.all([award(first),award(second)]);
+    assert.equal(awards.filter(result=>result.rows[0].outcome[0].awarded).length,1);
   }finally{
     if(first) await first.query('rollback').catch(()=>{});
     if(candidate) await candidate.catch(()=>{});

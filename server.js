@@ -3008,6 +3008,9 @@ const cloudStudyOrigin = process.env.XAMCODE_STAGED_DB_URL;
 const stagedStore = cloudStudyOrigin
   ? require('./lib/staged-cloud-store').createCloudStudyStore({ origin: cloudStudyOrigin, key: process.env.XAMCODE_STAGED_DB_SERVICE_KEY, enforceUsage: true })
   : stagedStudyPath ? require('./lib/staged-study-store').createStudyStore(stagedStudyPath) : null;
+const stagedReferrals = process.env.XAMCODE_REFERRALS_ENABLED === 'true'
+  ? require('./lib/referral-signup').createReferralSignup(stagedStore, process.env.XAMCODE_REFERRAL_SIGNING_SECRET)
+  : null;
 const stagedStudies = stagedStore ? require('./lib/staged-studies').createStagedStudies({
   store: stagedStore,
   extract: (bytes, maxPages) => extractPdfPages(bytes, { maxPages, strict: true }),
@@ -3087,11 +3090,15 @@ async function handleStagedStudies(req, res, pathname, requestId) {
     return sendJson(res, 403, { error: 'Invalid session protection token or origin.' }, requestId);
   }
   const owner = session.user.id;
+  if (pathname === '/api/staged-studies/referrals' && req.method === 'GET' && stagedReferrals) {
+    const profile = await stagedStore.referralProfile(owner);
+    return sendJson(res, 200, { ...profile, link: verifiedAuth.configuration().origin+'/?ref='+profile.code }, requestId);
+  }
   const match = /^\/api\/staged-studies(?:\/([a-f0-9-]{36})(?:\/(lessons|retry|progress))?)?$/i.exec(pathname);
   if (!match) return sendJson(res, 404, { error: 'Study not found.' }, requestId);
   const [, id, action] = match;
   if (req.method === 'GET' && !action) {
-    return sendJson(res, 200, id ? await stagedStudies.get(owner, id) : { studies: await stagedStudies.list(owner), savedStudyLimit: stagedStudies.savedStudyLimit, provider: stagedProviderStatus(), usage: await stagedStore.usage?.(owner) }, requestId);
+    return sendJson(res, 200, id ? await stagedStudies.get(owner, id) : { studies: await stagedStudies.list(owner), savedStudyLimit: stagedStudies.savedStudyLimit, referralsEnabled: Boolean(stagedReferrals), provider: stagedProviderStatus(), usage: await stagedStore.usage?.(owner) }, requestId);
   }
   if (req.method === 'DELETE' && id && !action) {
     await stagedStudies.delete(owner, id);
@@ -3608,12 +3615,15 @@ function sendJson(res, status, obj, requestId){
   res.writeHead(status);
   res.end(body);
 }
-function readBody(req, limitBytes){
+async function readBody(req, limitBytes){
+  return (await readBodyBytes(req, limitBytes)).toString('utf8');
+}
+function readBodyBytes(req, limitBytes){
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks = [];
     req.on('data', c => { total += c.length; if (total > limitBytes){ reject(mkErr(413, 'Request body too large.')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -4034,12 +4044,24 @@ const server = http.createServer(async (req, res) => {
       const snap = quotaSnapshot();
       return sendJson(res, 200, { allowance: pdfAllowanceFor(req), keys: snap.keys, usableModels: snap.usableModels, totalModels: snap.totalModels, models: snap.models, note: snap.note, resetsAt: snap.resetsAt, requestId }, requestId);
     }
+    if (p === '/api/billing/razorpay/sandbox-webhook' && req.method === 'POST' &&
+        process.env.NODE_ENV !== 'production' && process.env.XAMCODE_RAZORPAY_SANDBOX === 'true' &&
+        stagedStore?.applySandboxEvent) {
+      const { verifySandboxEvent } = require('./lib/razorpay-sandbox');
+      const raw = await readBodyBytes(req, 65536);
+      const event = verifySandboxEvent(raw, req.headers['x-razorpay-signature'], req.headers['x-razorpay-event-id'], {
+        keyId: process.env.XAMCODE_RAZORPAY_TEST_KEY_ID, secret: process.env.XAMCODE_RAZORPAY_WEBHOOK_SECRET
+      });
+      if (!event) return sendJson(res, 400, { error: 'Invalid sandbox event.' }, requestId);
+      await stagedStore.applySandboxEvent(event);
+      return sendJson(res, 200, { ok: true }, requestId);
+    }
     if (p.startsWith('/api/auth/verified/')) {
       res.setHeader('Cache-Control', 'no-store');
       if (req.method === 'POST' && rateLimited(req)) return sendJson(res, 429, { error: 'Too many requests.' }, requestId);
       return await verifiedAuth.handleVerifiedAuth(req, res, p,
         request => readJson(request, 2048, 'Authentication request is too large.'),
-        (status, body) => sendJson(res, status, body, requestId));
+        (status, body) => sendJson(res, status, body, requestId), stagedReferrals);
     }
     if (stagedStudies && (p === '/api/staged-studies' || p.startsWith('/api/staged-studies/'))) {
       return await handleStagedStudies(req, res, p, requestId);

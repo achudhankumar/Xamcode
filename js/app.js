@@ -5600,6 +5600,9 @@ function setVerifiedStudySession(next){
   }
   document.getElementById('stagedStudyList').replaceChildren();
   document.getElementById('stagedUsageStatus').textContent='';
+  document.getElementById('stagedInvitePanel').hidden=true;
+  document.getElementById('stagedInviteLink').value='';
+  document.getElementById('stagedInviteHistory').replaceChildren();
   document.getElementById('stagedStudyOptIn').checked=false;
 }
 
@@ -5644,12 +5647,14 @@ for(const [id,action] of [['verifiedStudySend','send'],['verifiedStudyVerify','v
     try{
       const email=document.getElementById('verifiedStudyEmail').value;
       const codeField=document.getElementById('verifiedStudyCode');
-      const result=await verifiedRequest(action,action==='signout'?{}:{email,code:codeField.value});
+      const referralCode=new URLSearchParams(location.search).get('ref');
+      const result=await verifiedRequest(action,action==='signout'?{}:{email,code:codeField.value,referralCode});
       if(action==='send'){verifiedStatus().textContent=result.message;return;}
       codeField.value='';
       setVerifiedStudySession(action==='verify'?result:null);
       announceVerifiedChange();
       await refreshStagedStudies();
+      if(result.referralPending) verifiedStatus().textContent+=' · Referral could not be recorded. Try signing in again shortly.';
     }catch(error){verifiedStatus().textContent=error.message;}
     finally{button.disabled=false;}
   });
@@ -5730,6 +5735,13 @@ async function requestStagedLesson(button){
   finally{button.disabled=false;}
 }
 
+document.getElementById('stagedInviteCopy')?.addEventListener('click',async ()=>{
+  const input=document.getElementById('stagedInviteLink');
+  if(!input.value) return;
+  try { await navigator.clipboard.writeText(input.value); verifiedStatus().textContent='Invite link copied.'; }
+  catch { input.select(); }
+});
+
 async function refreshStagedStudies(){
   const panel=document.getElementById('stagedStudyPanel');
   const list=document.getElementById('stagedStudyList');
@@ -5747,7 +5759,8 @@ async function refreshStagedStudies(){
     document.getElementById('stagedStudyChoice').hidden=!status.user;
     verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:'';
     if(!status.user) return;
-    const {studies,provider,usage,savedStudyLimit}=await stagedRequest('');
+    const accountGeneration=authGeneration;
+    const {studies,provider,usage,savedStudyLimit,referralsEnabled}=await stagedRequest('');
     const libraryMessage=Number.isInteger(savedStudyLimit)
       ? `Library: ${studies.length}/${savedStudyLimit} saved studies. Monthly PDF credits are separate.` : '';
     document.getElementById('stagedUsageStatus').textContent=libraryMessage;
@@ -5760,6 +5773,20 @@ async function refreshStagedStudies(){
     }
     document.getElementById('stagedStudyChoice').hidden=!provider?.configured;
     if(!provider?.configured) verifiedStatus().textContent+=' · AI provider is not configured. Saved studies are available.';
+    if(referralsEnabled){
+      try{
+        const referral=await stagedRequest('/referrals');
+        const history=document.getElementById('stagedInviteHistory');
+        history.replaceChildren(...referral.credits.map(credit=>{
+          const row=document.createElement('li');
+          row.textContent=credit.state+' · expires '+credit.expiresAt.slice(0,10)+' UTC';
+          return row;
+        }));
+        document.getElementById('stagedInviteLink').value=referral.link;
+        document.getElementById('stagedInvitePanel').hidden=false;
+      }catch{ /* Saved studies remain available if the referral service is unavailable. */ }
+    }
+    if(accountGeneration!==authGeneration) return;
     for(const entry of studies){
       const button=document.createElement('button');
       button.type='button';
