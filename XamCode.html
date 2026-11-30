@@ -222,6 +222,14 @@
           <button id="stagedInviteCopy" type="button">Copy link</button>
           <ul id="stagedInviteHistory"></ul>
         </section>
+        <section id="sandboxBillingPanel" hidden>
+          <h3>Subscription test mode</h3>
+          <label>Test plan <select id="sandboxBillingPlan"><option value="pro">Pro</option><option value="plus">Plus</option><option value="premium">Premium</option></select></label>
+          <button type="button" id="sandboxBillingCheckout">Create test checkout</button>
+          <a id="sandboxBillingLink" hidden target="_blank" rel="noopener noreferrer">Open Razorpay test checkout</a>
+          <p id="sandboxBillingStatus" role="status"></p>
+          <ul id="sandboxSubscriptionList"></ul>
+        </section>
         <div id="stagedStudyList" aria-label="Saved staged studies"></div>
       </fieldset>
       <label class="ai-field-label" for="studyLevel">How should we explain it?</label>

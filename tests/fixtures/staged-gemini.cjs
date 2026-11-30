@@ -30,6 +30,10 @@ const mkQuestion=(qi,ci,uniq)=>({
 });
 
 module.exports = function mockGemini(prompt) {
+  if(prompt.startsWith('You are the AURA study tutor')){
+    assert.match(prompt,/Primary keys/);
+    return {stage:'aura',data:{answer:'Primary keys identify tuples.'}};
+  }
   assert.match(prompt,/\[PDF PAGE 1\]/);
   if(prompt.startsWith('Build a complete syllabus')){
     assert.match(prompt,/\[PDF PAGE 3\]/);

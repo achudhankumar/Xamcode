@@ -14,7 +14,7 @@ test('referral attribution requires a signed, fresh provider signup for the same
   const email='new@example.test';
   assert.deepEqual(await signup.signupOptions(provider,email,randomUUID()),{});
   const options=await signup.signupOptions(provider,email,code);
-  assert.equal(options.create_user,true);
+  assert.equal(options.create_user,undefined);
   assert.equal(calls.length,0);
   const user={email,created_at:new Date().toISOString(),user_metadata:options.data};
   await signup.verified(provider,{...user,email:'different@example.test'},'recipient');

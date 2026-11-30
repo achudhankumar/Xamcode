@@ -14,7 +14,9 @@ const migrations = [
   '20261130010000_staged_usage.sql',
   '20261130020000_staged_library_limit.sql',
   '20261130030000_staged_referrals.sql',
-  '20261130040000_sandbox_subscriptions.sql'
+  '20261130040000_sandbox_subscriptions.sql',
+  '20261130050000_sandbox_checkouts.sql',
+  '20261130060000_sandbox_paid_cycles.sql'
 ];
 
 test('actual PostgreSQL enforces staged quota, revisions, roles and two-month retention', { skip: !pglite }, async () => {
@@ -24,10 +26,10 @@ test('actual PostgreSQL enforces staged quota, revisions, roles and two-month re
   const bob = 'verified_' + 'b'.repeat(64);
   let db = new PGlite(dir);
   const commit = async ({ owner = alice, id, revision = null, action = 'reserve', kind = 'pdfs',
-    operation = kind === 'pdfs' ? 'outline' : '0:0', cap = 50, expires = Date.now()+300000 }) =>
+    operation = kind === 'pdfs' ? 'outline' : '0:0', cap = 50, expires = Date.now()+300000, paidLimits }) =>
     (await db.query(
       'select public.xc_commit_staged_usage($1,$2,$3,$4,$5,$6,$7,$8,$9) as receipt',
-      [owner,id,revision,{owner,id,version:1,_libraryLimit:cap},id+':'+operation,kind,action,
+      [owner,id,revision,{owner,id,version:1,_libraryLimit:cap,_sandboxLimits:paidLimits},id+':'+operation,kind,action,
         kind==='pdfs'?5:10,new Date(expires).toISOString()]
     )).rows[0].receipt[0].revision;
   const reserve = (id, options = {}) => commit({ id, ...options });
@@ -134,10 +136,37 @@ test('actual PostgreSQL enforces staged quota, revisions, roles and two-month re
       providerPlan:event.providerPlan,status:'cancelled',occurredAt:now+1}),true);
     assert.equal(await apply({...event,eventId:'older',digest:'digest3',paymentId:'pay_older',end:now+5000}),false);
     assert.equal(await scalar("select status from public.xc_sandbox_subscriptions where subscription_id='sub_fixture'"),'cancelled');
+    const checkout=async owner=>(await scalar('select public.xc_claim_sandbox_checkout($1,$2,$3,$4)',
+      [owner,'pro','plan_fixture',19900]))[0];
+    const claim=await checkout(bob);
+    assert.equal(claim.claimed,true);
+    assert.equal((await checkout(bob)).claimed,false);
+    await assert.rejects(db.query('select public.xc_bind_sandbox_checkout($1,$2,$3,$4)',
+      [alice,claim.id,'sub_other','https://rzp.io/fixture']),{code:'PT409'});
+    await db.query('select public.xc_bind_sandbox_checkout($1,$2,$3,$4)',
+      [bob,claim.id,'sub_other','https://rzp.io/fixture']);
+    assert.equal((await checkout(bob)).link,'https://rzp.io/fixture');
+    const paidLimits={pro:{pdfs:15,lessons:50,aura:100}};
+    const beforePaid=randomUUID();
+    await assert.rejects(reserve(beforePaid),{code:'PT429'});
+    const paid=await reserve(beforePaid,{owner:bob,paidLimits});
+    assert.equal(paid,1);
+    assert.equal(await scalar('select billing_cycle from public.xc_staged_usage where owner=$1 and operation=$2',
+      [bob,beforePaid+':outline']),null);
+    for(let i=0;i<15;i++){
+      const id=randomUUID();
+      await reserve(id,{paidLimits}); await finish(id,1,{paidLimits});
+    }
+    await assert.rejects(reserve(randomUUID(),{paidLimits}),{code:'PT429'});
+    assert.equal(await apply({...event,eventId:'renewed',digest:'digest4',paymentId:'pay_renewal',
+      subscriptionId:'sub_fixture',occurredAt:now+2,start:now-1,end:now+2000}),true);
+    await reserve(randomUUID(),{paidLimits});
+    await db.query("update public.xc_sandbox_subscriptions set paid_until=now()-interval '1 second' where owner=$1",[alice]);
+    await assert.rejects(reserve(randomUUID(),{paidLimits}),{code:'PT429'});
     await db.close();
     db = new PGlite(dir);
     assert.equal(await readCached(),4);
-    assert.equal(await scalar("select count(*)::int from public.xc_staged_usage where owner=$1 and kind='pdfs' and state='completed'",[alice]),12);
+    assert.equal(await scalar("select count(*)::int from public.xc_staged_usage where owner=$1 and kind='pdfs' and state='completed'",[alice]),27);
   } finally {
     await db.close();
     await rm(dir,{recursive:true,force:true});

@@ -191,9 +191,15 @@ test('verified sessions rotate and recover private study progress across actual 
           const response=await route.fetch();
           if(!response.ok()) return route.fulfill({response});
           const payload=await response.json();
-          return route.fulfill({response,json:{...payload,
-            referralsEnabled:payload.studies.some(study=>study.title==='Fresh database syllabus')}});
+          const enabled=payload.studies.some(study=>study.title==='Fresh database syllabus');
+          return route.fulfill({response,json:{...payload,referralsEnabled:enabled,sandboxBillingEnabled:enabled}});
         }
+        if(url.pathname==='/api/staged-studies/billing/status') return route.fulfill({json:{
+          subscriptions:[{subscription_id:'sub_fixture',plan:'pro',status:'charged',paid_until:'2026-12-29T00:00:00Z'}]
+        }});
+        if(url.pathname==='/api/staged-studies/billing/checkout') return route.fulfill({json:{link:'https://rzp.io/i/test'}});
+        if(url.pathname==='/api/staged-studies/billing/reconcile') return route.fulfill({json:{providerStatus:'active'}});
+        if(url.pathname==='/api/staged-studies/billing/cancel') return route.fulfill({json:{requested:true}});
         if(url.pathname==='/api/staged-studies/referrals'){
           return route.fulfill({json:{link:invite,credits:[{state:'available',expiresAt:'2026-12-29T00:00:00Z'}]}});
         }
@@ -224,6 +230,13 @@ test('verified sessions rotate and recover private study progress across actual 
       await page.getByRole('heading',{name:'Invite & Earn'}).waitFor();
       assert.equal(await page.locator('#stagedInviteLink').inputValue(),invite);
       await page.getByText('available · expires 2026-12-29 UTC',{exact:true}).waitFor();
+      await page.getByRole('heading',{name:'Subscription test mode'}).waitFor();
+      await page.getByRole('button',{name:'Create test checkout'}).click();
+      assert.equal(await page.getByRole('link',{name:'Open Razorpay test checkout'}).getAttribute('href'),'https://rzp.io/i/test');
+      await page.getByRole('button',{name:'Check provider status'}).click();
+      await page.getByText(/Razorpay test status: active/).waitFor();
+      await page.getByRole('button',{name:'Request test cancellation'}).click();
+      await page.getByText(/Cancellation requested/).waitFor();
       await page.getByText(/Library: \d+\/50 saved studies\. Monthly PDF credits are separate\./).waitFor();
       await page.getByRole('button',{name:'Fresh database syllabus · ready',exact:true}).click();
       await page.getByRole('heading',{name:'Fresh database syllabus',exact:true}).waitFor();
@@ -247,6 +260,10 @@ test('verified sessions rotate and recover private study progress across actual 
       await page.locator('[data-ai-answer="0:0"].selected').first().waitFor();
       await page.locator('[data-ai-page="formulas"]:visible').first().click();
       await page.getByRole('heading',{name:'Formulas from your PDF.'}).waitFor();
+      await page.locator('[data-ai-page="ask"]:visible').first().click();
+      await page.locator('#aiChatForm input').fill('What identifies a tuple?');
+      await page.locator('#aiChatForm button[type="submit"]').click();
+      await page.getByText('Primary keys identify tuples.',{exact:true}).waitFor();
       await page.locator('[data-open="upload"]:visible').first().click();
       await page.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).click();
       await page.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor();
@@ -257,6 +274,7 @@ test('verified sessions rotate and recover private study progress across actual 
       await page.getByRole('heading',{name:'Browser saved syllabus',exact:true}).waitFor({state:'hidden'});
       await verify(second,'bob@example.test');
       assert.equal(await second.locator('#stagedInvitePanel').isVisible(),false);
+      assert.equal(await second.locator('#sandboxBillingPanel').isVisible(),false);
       assert.equal(await second.locator('#stagedInviteLink').inputValue(),'');
       assert.equal(await second.getByRole('button',{name:'Browser saved syllabus · ready',exact:true}).count(),0);
       await second.locator('#verifiedStudySignOut').click();

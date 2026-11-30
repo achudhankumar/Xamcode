@@ -221,3 +221,36 @@ test('saved-study capacity is independent, explicit, and never evicts existing s
   await waitFor(()=>api.get('alice',id),record=>record.status==='ready');
   assert.ok((await api.list('alice')).some(item=>item.id===ids[1]));
 });
+
+test('staged AURA reserves once, releases failures, and reuses a successful answer', async t=>{
+  const {randomUUID}=require('node:crypto');
+  const directory=await mkdtemp(path.join(tmpdir(),'xc-aura-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const store=createStudyStore(directory);
+  const writes=[];
+  const put=store.put;
+  store.put=async(record,usage)=>{writes.push(usage);return put(record);};
+  let calls=0;
+  const api=createStagedStudies({store,extract,generateOutline:async()=>outline,
+    generateLesson:async({topic})=>({concepts:topic.conceptTitles.map(title=>({title,summary:'Keys in relations'}))}),
+    generateAura:async(question,context)=>{
+      assert.ok(context.some(concept=>concept.title==='Selection'));
+      if(++calls===1) throw Object.assign(new Error('Mock unavailable'),{status:503});
+      return {answer:'Selection filters rows.'};
+    }});
+  const {id}=await api.create('alice',pdfBase64);
+  await waitFor(()=>api.get('alice',id),r=>r.status==='ready');
+  await api.lesson('alice',id,0,0);
+  await waitFor(()=>api.get('alice',id),r=>r.topics['0:0']?.status==='ready');
+  const request=randomUUID();
+  const ask=()=>api.askAura('alice',id,request,'How does selection work?');
+  await ask();
+  await waitFor(()=>api.auraResult('alice',id,request),r=>r.status==='failed');
+  await ask();
+  const ready=await waitFor(()=>api.auraResult('alice',id,request),r=>r.status==='ready');
+  assert.deepEqual(await ask(),ready);
+  await assert.rejects(api.auraResult('bob',id,request),{status:404});
+  assert.equal(calls,2);
+  assert.deepEqual(writes.filter(write=>write?.kind==='aura').map(write=>write.action),
+    ['reserve','release','reserve','complete']);
+});

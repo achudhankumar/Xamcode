@@ -5593,6 +5593,7 @@ function setVerifiedStudySession(next){
   if(state.aiStudy?.stagedId){
     state.aiStudy=null;
     state.aiMessages=[];
+    state.aiChatBusy=false;
     state.studyAuraMessages=[];
     state.aiQuizAnswers={};
     if(state.view==='ai-study') state.view='landing';
@@ -5601,6 +5602,11 @@ function setVerifiedStudySession(next){
   document.getElementById('stagedStudyList').replaceChildren();
   document.getElementById('stagedUsageStatus').textContent='';
   document.getElementById('stagedInvitePanel').hidden=true;
+  document.getElementById('sandboxBillingPanel').hidden=true;
+  document.getElementById('sandboxBillingLink').hidden=true;
+  document.getElementById('sandboxBillingLink').removeAttribute('href');
+  document.getElementById('sandboxBillingStatus').textContent='';
+  document.getElementById('sandboxSubscriptionList').replaceChildren();
   document.getElementById('stagedInviteLink').value='';
   document.getElementById('stagedInviteHistory').replaceChildren();
   document.getElementById('stagedStudyOptIn').checked=false;
@@ -5742,6 +5748,56 @@ document.getElementById('stagedInviteCopy')?.addEventListener('click',async ()=>
   catch { input.select(); }
 });
 
+async function refreshSandboxSubscriptions(){
+  const {subscriptions}=await stagedRequest('/billing/status');
+  const list=document.getElementById('sandboxSubscriptionList');
+  list.replaceChildren(...subscriptions.map(subscription=>{
+    const item=document.createElement('li');
+    item.textContent=subscription.plan+' · '+subscription.status+
+      (subscription.paid_until?' · paid through '+subscription.paid_until.slice(0,10)+' UTC':'');
+    const check=document.createElement('button');
+    check.type='button';
+    check.textContent='Check provider status';
+    check.addEventListener('click',async()=>{
+      check.disabled=true;
+      try{
+        const result=await stagedRequest('/billing/reconcile','POST',{subscriptionId:subscription.subscription_id});
+        document.getElementById('sandboxBillingStatus').textContent=
+          'Razorpay test status: '+result.providerStatus+'. Paid access requires a verified payment event.';
+      }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+      finally{check.disabled=false;}
+    });
+    item.append(check);
+    if(subscription.status!=='cancelled'){
+      const cancel=document.createElement('button');
+      cancel.type='button';
+      cancel.textContent='Request test cancellation';
+      cancel.addEventListener('click',async()=>{
+        cancel.disabled=true;
+        try{
+          await stagedRequest('/billing/cancel','POST',{subscriptionId:subscription.subscription_id});
+          document.getElementById('sandboxBillingStatus').textContent='Cancellation requested. Status updates after confirmation.';
+        }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+        finally{cancel.disabled=false;}
+      });
+      item.append(cancel);
+    }
+    return item;
+  }));
+}
+document.getElementById('sandboxBillingCheckout')?.addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  try{
+    const result=await stagedRequest('/billing/checkout','POST',{plan:document.getElementById('sandboxBillingPlan').value});
+    const link=document.getElementById('sandboxBillingLink');
+    link.href=result.link;
+    link.hidden=false;
+    document.getElementById('sandboxBillingStatus').textContent='Checkout created. An approved payment event confirms the test subscription.';
+  }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+  finally{button.disabled=false;}
+});
+
 async function refreshStagedStudies(){
   const panel=document.getElementById('stagedStudyPanel');
   const list=document.getElementById('stagedStudyList');
@@ -5757,17 +5813,19 @@ async function refreshStagedStudies(){
     document.getElementById('verifiedStudySignIn').hidden=Boolean(status.user);
     document.getElementById('verifiedStudySignOut').hidden=!status.user;
     document.getElementById('stagedStudyChoice').hidden=!status.user;
-    verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:'';
+    verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:
+      status.registrationMode==='open'?'Enter your email to sign in or create a Normal account.':
+      'Enter your email to sign in. New private-beta registrations require an invitation.';
     if(!status.user) return;
     const accountGeneration=authGeneration;
-    const {studies,provider,usage,savedStudyLimit,referralsEnabled}=await stagedRequest('');
+    const {studies,provider,usage,savedStudyLimit,referralsEnabled,sandboxBillingEnabled}=await stagedRequest('');
     const libraryMessage=Number.isInteger(savedStudyLimit)
       ? `Library: ${studies.length}/${savedStudyLimit} saved studies. Monthly PDF credits are separate.` : '';
     document.getElementById('stagedUsageStatus').textContent=libraryMessage;
     if(usage){
-      const limits=window.XC.planCatalog.plans[0].allowances;
+      const limits=usage.allowances||window.XC.planCatalog.plans[0].allowances;
       document.getElementById('stagedUsageStatus').textContent=
-        `Normal · ${usage.period.slice(0,7)} UTC · PDFs ${usage.used.pdfs}/${limits.pdfs} · Lessons ${usage.used.lessons}/${limits.lessons}`+
+        `${usage.plan||'Normal'} · ${usage.renewsAt?'Paid through '+usage.renewsAt.slice(0,10):usage.period.slice(0,7)} UTC · PDFs ${usage.used.pdfs}/${limits.pdfs} · Lessons ${usage.used.lessons}/${limits.lessons} · AURA ${usage.used.aura||0}/${limits.aura}`+
         (usage.pending.pdfs+usage.pending.lessons ? ` · ${usage.pending.pdfs+usage.pending.lessons} in progress` : '') +
         (libraryMessage ? ' · '+libraryMessage : '');
     }
@@ -5785,6 +5843,12 @@ async function refreshStagedStudies(){
         document.getElementById('stagedInviteLink').value=referral.link;
         document.getElementById('stagedInvitePanel').hidden=false;
       }catch{ /* Saved studies remain available if the referral service is unavailable. */ }
+    }
+    if(sandboxBillingEnabled){
+      try{
+        await refreshSandboxSubscriptions();
+        if(accountGeneration===authGeneration) document.getElementById('sandboxBillingPanel').hidden=false;
+      }catch{ /* Saved studies remain visible when test payment storage is unavailable. */ }
     }
     if(accountGeneration!==authGeneration) return;
     for(const entry of studies){
@@ -5881,6 +5945,27 @@ document.addEventListener('submit',async event=>{
   const form=event.target;
   const question=new FormData(form).get('question')?.toString().trim();
   if(!question) return;
+  if(state.aiStudy?.stagedId){
+    const study=state.aiStudy, request=crypto.randomUUID(), version=authGeneration;
+    state.aiMessages.push({role:'user',text:question});
+    state.aiChatBusy=true;
+    render();
+    try{
+      const endpoint='/'+study.stagedId+'/aura';
+      let result=await stagedRequest(endpoint,'POST',{requestId:request,question});
+      for(let poll=0;result.status==='generating'&&poll<90;poll++){
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        result=await stagedRequest(endpoint+'?request='+request);
+      }
+      if(result.status!=='ready') throw new Error(result.error||'AURA did not complete this request.');
+      if(version===authGeneration&&state.aiStudy===study) state.aiMessages.push({role:'assistant',text:result.answer});
+    }catch(error){
+      if(version===authGeneration&&state.aiStudy===study) state.aiMessages.push({role:'assistant',text:error.message});
+    }finally{
+      if(version===authGeneration&&state.aiStudy===study){state.aiChatBusy=false;render();}
+    }
+    return;
+  }
   state.aiMessages.push({role:'user',text:question});
   state.aiChatBusy=true;
   render();
