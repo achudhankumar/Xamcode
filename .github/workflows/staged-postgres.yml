@@ -1,0 +1,23 @@
+name: Staged PostgreSQL
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install isolated PostgreSQL test runtimes
+        run: npm install --prefix "$RUNNER_TEMP/xc-postgres" --no-audit --no-fund @electric-sql/pglite@0.6.1 embedded-postgres@19.0.0-beta.20
+      - name: Execute migrations and native concurrency tests
+        run: |
+          export XAMCODE_PGLITE_MODULE="$RUNNER_TEMP/xc-postgres/node_modules/@electric-sql/pglite"
+          export XAMCODE_NATIVE_PG_MODULE="$RUNNER_TEMP/xc-postgres/node_modules/embedded-postgres/dist/index.js"
+          npm run test:postgres

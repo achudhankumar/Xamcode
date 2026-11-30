@@ -236,3 +236,13 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+.pricing-page { max-width: 1120px; margin-inline: auto; padding: clamp(24px,5vw,64px) 20px; }
+.pricing-page > p { max-width: 70ch; }
+.pricing-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 16px; margin-block: 28px; }
+.pricing-card { border: 1px solid var(--line2); border-radius: 16px; padding: 22px; background: var(--surface,transparent); }
+.pricing-recommended { outline: 2px solid #2dd4bf; outline-offset: -2px; }
+.pricing-amount { font-size: 1.9rem; font-weight: 700; }
+.pricing-amount small, .pricing-note { font-size: .9rem; font-weight: 500; }
+.pricing-card dl > div { display: flex; justify-content: space-between; gap: 12px; padding-block: 7px; }
+.pricing-card dd { margin: 0; font-variant-numeric: tabular-nums; }

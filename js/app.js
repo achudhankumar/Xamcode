@@ -249,6 +249,28 @@ function accountButton(){
     </button>`;
 }
 
+function pricingView(){
+  const catalog=window.XC.planCatalog;
+  const amount=new Intl.NumberFormat('en-IN',{style:'currency',currency:catalog.currency,maximumFractionDigits:0});
+  return header()+`<main class="pricing-page">
+    <h1>XAMCODE plans</h1>
+    <p>Introductory monthly pricing. Paid checkout is currently unavailable.</p>
+    <div class="pricing-grid">${catalog.plans.map(plan=>`<article class="pricing-card${plan.id==='plus'?' pricing-recommended':''}">
+      <h2>${escapeHtml(plan.name)}</h2>
+      ${plan.id==='plus'?'<p class="pricing-note">Recommended for regular study</p>':''}
+      <p class="pricing-amount">${amount.format(plan.pricePaise/100)} <small>/ month</small></p>
+      <dl>
+        <div><dt>PDFs</dt><dd>${plan.allowances.pdfs}</dd></div>
+        <div><dt>Topic lessons</dt><dd>${plan.allowances.lessons}</dd></div>
+        <div><dt>AURA questions</dt><dd>${plan.allowances.aura}</dd></div>
+      </dl>
+      ${plan.id==='normal'?'<button type="button" class="btn-primary" data-open="upload">Open PDF tools</button>':'<p class="pricing-note">Planned subscription</p>'}
+    </article>`).join('')}</div>
+    <p>Each accepted PDF or split part can contain up to 100 pages. Staged topic allowances count completed lesson packages; reopening a saved lesson does not consume another.</p>
+    <p>AURA limits, paid renewals, taxes, and cancellation terms will be confirmed before checkout opens.</p>
+  </main>`+footer();
+}
+
 function header(){
   const activeView = state.view==='study'?'workspace':state.view==='formula'?'formulas':state.view;
   const navItem = (view,label) => `<button type="button" data-nav="${view}" class="${activeView===view?'active':''}" ${activeView===view?'aria-current="page"':''}>${label}</button>`;
@@ -263,6 +285,7 @@ function header(){
         ${navItem('workspace','WORKSPACE')}
         ${navItem('formulas','FORMULAS')}
         ${navItem('library','LIBRARY')}
+        ${navItem('pricing','PRICING')}
       </nav>
     </div>
     <div class="h-center">
@@ -288,6 +311,7 @@ function header(){
       ${navItem('workspace','WORKSPACE')}
       ${navItem('formulas','FORMULAS')}
       ${navItem('library','LIBRARY')}
+        ${navItem('pricing','PRICING')}
       <div style="padding:12px 16px;border-top:1px solid var(--line2);display:flex;gap:8px;">
         <button type="button" class="btn-primary" data-open="upload" style="flex:1;">Upload PDF ↗</button>
         <button type="button" class="btn-ghost" data-nav="workspace" style="flex:1;">Workspace</button>
@@ -1718,8 +1742,9 @@ function validateAIStudyForDisplay(study){
   if(!Array.isArray(study.formulas)) study.formulas = [];
 
   const chunked = study.chunked===true;
-  const minUnits = chunked?1:3;
-  const minConcepts = chunked?3:4;
+  const staged = Boolean(study.stagedId);
+  const minUnits = staged||chunked?1:3;
+  const minConcepts = staged?0:chunked?3:4;
 
   while(study.questions.length < 8 && study.concepts.length > 0){
     const qIdx = study.questions.length;
@@ -1789,7 +1814,7 @@ function validateAIStudyForDisplay(study){
       Array.isArray(unit.learningGoals)&&unit.learningGoals.length>0&&
       Array.isArray(unit.topics)&&(unit.locked||unit.topics.length>0)&&
       unit.topics.every(topic=>text(topic?.title)&&
-        Array.isArray(topic.conceptIndices)&&topic.conceptIndices.length>0))){
+        Array.isArray(topic.conceptIndices)&&(staged||topic.conceptIndices.length>0)))){
     return 'The AI returned an incomplete unit or topic outline. Please try the PDF again.';
   }
   if(!study.concepts.every(concept=>text(concept?.title)&&text(concept?.summary)&&
@@ -1941,7 +1966,8 @@ function aiStudyView(){
         <div><strong>${totalQuestions}</strong><span>QUESTIONS</span></div>
         <div><strong>${totalVisuals}</strong><span>VISUALS</span></div>
       </div>
-      ${aiStudyPageButton('concept','Start learning', { 'concept-index':firstConcept },'ai-primary-link')}
+      ${study.sourceCoverage?.status==='needs-source-review' ? '<p role="status">Review unmatched headings, page references, or pages that may need OCR.</p>' : ''}
+      ${firstTopic ? aiStudyPageButton('concept','Start learning', { 'concept-index':firstConcept },'ai-primary-link') : ''}
     </section>${chunkStrip}
 
     <div class="ai-plan-heading">
@@ -1987,6 +2013,8 @@ function aiStudyView(){
             </button>
           </h2>
           <div class="unit-grid" id="cards-unit-${uKey}" ${collapsed?'style="display:none"':''}>
+            ${study.stagedId ? unit.topics.map((topic,topicIndex)=>aiStudyPageButton('topic',escapeHtml(topic.title),{'unit-index':unitIndex,'topic-index':topicIndex},'ai-text-link')).join('') : ''}
+
             ${unitConceptIndices.map(conceptIndex=>{
               const c=study.concepts[conceptIndex];
               if(!c) return '';
@@ -2041,6 +2069,10 @@ return aiStudyView();}
     pageTitle=topic.title;
     content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span>${aiStudyPageButton('unit',escapeHtml(unit.title),{'unit-index':page.unitIndex})}<span>/</span><span>${escapeHtml(topic.title)}</span></div>
       <section class="ai-page-hero"><div class="panel-tag">UNIT ${String(page.unitIndex+1).padStart(2,'0')} · TOPIC ${String(page.topicIndex+1).padStart(2,'0')}</div><h1>${escapeHtml(topic.title)}</h1><p>${escapeHtml(topic.overview)}</p></section>
+      ${study.stagedId ? `<section class="ai-detail-card"><p>${escapeHtml(topic.sourcePage)} · ${escapeHtml(topic.issue ? 'Needs source review' : topic.generationStatus || 'Not generated')}</p>
+      <ul>${topic.conceptTitles.map(title=>`<li>${escapeHtml(title)}</li>`).join('')}</ul>
+      <p id="stagedLessonStatus" role="status">${escapeHtml(topic.generationError||'')}</p>
+      ${!topic.issue && !topic.conceptIndices.length ? `<button type="button" data-staged-lesson data-unit-index="${page.unitIndex}" data-topic-index="${page.topicIndex}">${['failed','interrupted'].includes(topic.generationStatus)?'Retry lessons':'Generate lessons'}</button>` : ''}</section>` : ''}
       <div class="ai-plan-heading"><div><div class="panel-tag">LESSONS IN THIS TOPIC</div><h2>Learn step by step</h2></div><p>Open a lesson for the complete sample-style teaching method and topic-specific practice.</p></div>
       <div class="ai-topic-page-list">${topic.conceptIndices.map((conceptIndex,index)=>`<article class="ai-topic-page-card ai-concept-page-card"><div class="panel-tag">LESSON ${String(index+1).padStart(2,'0')}</div><h3>${escapeHtml(study.concepts[conceptIndex].title)}</h3><p>${escapeHtml(study.concepts[conceptIndex].summary)}</p>${aiStudyPageButton('concept','Open full lesson',{ 'concept-index':conceptIndex },'ai-primary-link')}</article>`).join('')}</div>`;
   }else if(page.type==='concept'){
@@ -2176,16 +2208,12 @@ return aiStudyView();}
           ${vaathiyarIntuitionBanner({ title: concept.title, explanation: concept.explanation || concept.summary, cheatcode: concept.cheatCode, keyPoints: concept.keyPoints, vaathiyar: concept.vaathiyar })}
         </section>
 
-        ${renderSourceGroundingFooter({ title: concept.title, sourcePage: concept.sourcePage || (conceptIndex + 1), sourceParagraph: concept.sourceParagraph || ((conceptIndex % 4) + 1), sourceAnchor: concept.sourceAnchor, sourceExcerpt: concept.sourceExcerpt, explanation: concept.explanation || concept.summary })}
+        ${study.stagedId ? `<footer class="panel source-grounding-footer" id="sourceGroundingFooter">
+          ${/^Page \d+$/i.test(concept.sourcePage) ? `<p>Verified excerpt · ${escapeHtml(concept.sourcePage)}</p><blockquote>${escapeHtml(concept.sourceExcerpt)}</blockquote>` : '<p>No excerpt could be verified for this lesson.</p>'}
+        </footer>` : renderSourceGroundingFooter({ title: concept.title, sourcePage: concept.sourcePage || (conceptIndex + 1), sourceParagraph: concept.sourceParagraph || ((conceptIndex % 4) + 1), sourceAnchor: concept.sourceAnchor, sourceExcerpt: concept.sourceExcerpt, explanation: concept.explanation || concept.summary })}
 
         <div class="study-tabs" style="margin-top:8px">
-          <button type="button" class="study-tab ${state.aiLessonMode==='crash'?'active':''}" data-ai-mode="crash">📺 Visual</button>
-          ${isAlgo?`<button type="button" class="study-tab ${state.aiLessonMode==='sim'?'active':''}" data-ai-mode="sim">🎮 Simulator</button>`:''}
-          <button type="button" class="study-tab ${state.aiLessonMode==='cheat'?'active':''}" data-ai-mode="cheat">🎯 CheatCode</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='solve'?'active':''}" data-ai-mode="solve">🔧 Worked Example</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='compare'?'active':''}" data-ai-mode="compare">⚖️ Compare</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='life'?'active':''}" data-ai-mode="life">🌍 Real-Life</button>
-          <button type="button" class="study-tab ${state.aiLessonMode==='eli5'?'active':''}" data-ai-mode="eli5">🧠 ELI5</button>
+          ${lessonModes.map(([mode,label])=>`<button type="button" class="study-tab ${state.aiLessonMode===mode?'active':''}" aria-pressed="${state.aiLessonMode===mode}" data-ai-mode="${mode}">${escapeHtml(label)}</button>`).join('')}
         </div>
 
         <div class="ai-lesson-pagination">
@@ -2227,7 +2255,7 @@ return aiStudyView();}
     const index=state.aiFlashIdx%cards.length;
     const card=cards[index];
     pageTitle='Flashcards';
-    content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Flashcards</span></div><section class="ai-page-hero"><div class="panel-tag">ACTIVE RECALL · ${cards.length} CARDS</div><h1>Review the key ideas.</h1><p>Try to recall the answer before revealing the back of each card.</p></section><section class="ai-flashcard-page" aria-label="AI-generated flashcards"><button type="button" class="ai-flashcard" data-ai-flip aria-label="${state.aiFlashFlipped?'Show question':'Reveal answer'}"><small>${state.aiFlashFlipped?'ANSWER':'QUESTION'} · ${index+1} / ${cards.length}</small><p>${escapeHtml(state.aiFlashFlipped?card.back:card.front)}</p></button><div class="ai-flashcard-actions"><button type="button" data-ai-flash="prev" aria-label="Previous flashcard">← Previous</button><button type="button" data-ai-flip>${state.aiFlashFlipped?'Show question':'Reveal answer'}</button><button type="button" data-ai-flash="next" aria-label="Next flashcard">Next →</button></div></section>`;
+    content=!card ? '<p>Generate lessons to review their flashcards.</p>' : `<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Flashcards</span></div><section class="ai-page-hero"><div class="panel-tag">ACTIVE RECALL · ${cards.length} CARDS</div><h1>Review the key ideas.</h1><p>Try to recall the answer before revealing the back of each card.</p></section><section class="ai-flashcard-page" aria-label="AI-generated flashcards"><button type="button" class="ai-flashcard" data-ai-flip aria-label="${state.aiFlashFlipped?'Show question':'Reveal answer'}"><small>${state.aiFlashFlipped?'ANSWER':'QUESTION'} · ${index+1} / ${cards.length}</small><p>${escapeHtml(state.aiFlashFlipped?card.back:card.front)}</p></button><div class="ai-flashcard-actions"><button type="button" data-ai-flash="prev" aria-label="Previous flashcard">← Previous</button><button type="button" data-ai-flip>${state.aiFlashFlipped?'Show question':'Reveal answer'}</button><button type="button" data-ai-flash="next" aria-label="Next flashcard">Next →</button></div></section>`;
   }else if(page.type==='ask'){
     pageTitle='Ask AURA AI';
     content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Ask AURA AI</span></div><section class="ai-page-hero"><div class="panel-tag">YOUR DOCUMENT, YOUR TUTOR</div><h1>What would you like to understand?</h1><p>Ask a follow-up question about ${escapeHtml(study.title)}. Answers use your generated study pack as context.</p></section><section class="ai-chat-panel" aria-label="Ask questions about your PDF"><div class="ai-quick-prompts" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;"><button type="button" class="btn-ghost" data-quick-ask="Explain the most important concept in this course step by step" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">💡 Step-by-step breakdown</button><button type="button" class="btn-ghost" data-quick-ask="Explain this course simply like I am 12 years old (ELI5)" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">🧠 Simple ELI5 explanation</button><button type="button" class="btn-ghost" data-quick-ask="Give me the top 3 CheatCode memory tricks for this exam" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">⚡ Exam CheatCodes</button><button type="button" class="btn-ghost" data-quick-ask="Test my understanding with a challenging conceptual question" style="font-size:12px;padding:6px 12px;border-radius:6px;cursor:pointer;">❓ Practice challenge</button></div>
@@ -2242,7 +2270,7 @@ return aiStudyView();}
         }).join(''):'<div class="ai-empty-state">Ask about a concept, request another explanation, or check your understanding.</div>'}${state.aiChatBusy?'<div class="ai-chat-message" role="status"><small>AURA AI</small>Thinking about your study…</div>':''}</div><form class="ai-chat-form" id="aiChatForm"><input name="question" type="text" maxlength="1200" placeholder="Ask a question about this PDF…" aria-label="Ask a question about this PDF" required ${state.aiChatBusy?'disabled':''}><button type="submit" ${state.aiChatBusy?'disabled':''}>Ask</button></form><div class="ai-study-notice">If the PDF does not provide enough detail, AURA AI will say so.</div></section>`;
   }else{
     pageTitle='Formulas';
-    content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Formulas</span></div><section class="ai-page-hero"><div class="panel-tag">REFERENCE · ${study.formulas.length} ITEMS</div><h1>Formulas from your PDF.</h1><p>Key expressions identified in your document, with a plain-language explanation.</p></section>${study.formulas.length?`<div class="ai-formula-grid">${study.formulas.map(formula=>`<article class="ai-formula-card ai-detail-card"><h3>${escapeHtml(formula.name)}</h3><code>${escapeHtml(formula.expression)}</code><p>${escapeHtml(formula.meaning)}</p></article>`).join('')}</div>`:'<section class="ai-detail-card"><p>No formulas were identified in this document.</p></section>'}`;
+    content=`<div class="ai-breadcrumbs">${aiStudyPageButton('plan',escapeHtml(study.title))}<span>/</span><span>Formulas</span></div><section class="ai-page-hero"><div class="panel-tag">REFERENCE · ${study.formulas.length} ITEMS</div><h1>Formulas from your PDF.</h1><p>Key expressions identified in your document, with a plain-language explanation.</p></section>${study.formulas.length?`<div class="ai-formula-grid">${study.formulas.map(formula=>`<article class="ai-formula-card ai-detail-card"><h3>${escapeHtml(formula.name)}</h3><code>${escapeHtml(formula.expression)}</code><p>${escapeHtml(formula.meaning)}</p></article>`).join('')}</div>`:'<section class="ai-detail-card"><p>No formulas are available from the lessons generated so far.</p></section>'}`;
   }
 
   const outline=`<aside class="tree">
@@ -2275,7 +2303,7 @@ return aiStudyView();}
       ${aiStudyPageButton('plan','<span aria-hidden="true">⌂</span> Course Overview',{},`tree-sub-btn ${page.type==='plan'?'active':''}`)}
       ${aiStudyPageButton('quiz',`Practice · ${study.questions.length} Q`,{},`tree-sub-btn ${page.type==='quiz'?'active':''}`)}
       ${aiStudyPageButton('flashcards','Flashcards',{},`tree-sub-btn ${page.type==='flashcards'?'active':''}`)}
-      ${study.formulas&&study.formulas.length?aiStudyPageButton('formulas',`Formulas (${study.formulas.length})`,{}, `tree-sub-btn ${page.type==='formulas'?'active':''}`):''}
+      ${(study.stagedId||study.formulas?.length)?aiStudyPageButton('formulas',`Formulas (${study.formulas.length})`,{}, `tree-sub-btn ${page.type==='formulas'?'active':''}`):''}
       ${aiStudyPageButton('ask','Ask AURA AI',{},`tree-sub-btn ${page.type==='ask'?'active':''}`)}
     </div>
   </aside>`;
@@ -3613,6 +3641,7 @@ function render(){
   app.innerHTML = state.view==='landing'?landingView():
                   state.view==='workspace'?workspaceViewInner():
                   state.view==='library'?libraryView():
+                  state.view==='pricing'?pricingView():
                   state.view==='ai-study'?aiStudyView():
                   state.view==='formulas'?formulasView():
                   state.view==='formula'?formulaStudyView():
@@ -3913,8 +3942,11 @@ document.addEventListener('click', async (e)=>{
     mobileMenu.setAttribute('aria-label',isOpen?'Close navigation':'Open navigation');
     return;
   }
+  const stagedLesson=e.target.closest('[data-staged-lesson]');
+  if(stagedLesson){void requestStagedLesson(stagedLesson);return;}
   const aiPage=e.target.closest('[data-ai-page]');
   if(aiPage){
+    state.studyAuraMessages=[];
     const type=aiPage.dataset.aiPage;
     stopAIVisualAutoplay();
     state.aiPage={
@@ -4064,6 +4096,14 @@ document.addEventListener('click', async (e)=>{
   const aiAnswer=e.target.closest('[data-ai-answer]');
   if(aiAnswer){
     const [questionIndex,answerIndex]=aiAnswer.dataset.aiAnswer.split(':').map(Number);
+    if(state.aiStudy?.stagedId){
+      const current=state.aiStudy;
+      aiAnswer.disabled=true;
+      stagedRequest('/'+current.stagedId+'/progress','PATCH',{questionIndex,answerIndex})
+        .then(result=>{if(state.aiStudy===current){state.aiQuizAnswers=result.progress;render();}})
+        .catch(error=>{if(state.aiStudy===current){aiAnswer.disabled=false;aiAnswer.title=error.message;}});
+      return;
+    }
     if(state.aiStudy){
       state.aiQuizAnswers[questionIndex]=answerIndex;
       render();
@@ -4256,6 +4296,7 @@ document.addEventListener('click', async (e)=>{
       /* Read the day's capacity as the dialog opens, so the user sees
          whether a model is still free before picking a file. */
       refreshQuota();
+      void refreshStagedStudies();
     }
     return;
   }
@@ -5392,6 +5433,16 @@ pdfUploadForm?.addEventListener('submit',async event=>{
       if(pdfProgressTrack) pdfProgressTrack.setAttribute('aria-valuenow',String(percent));
       pdfProgressStatus.textContent=`Preparing your document… ${percent}%`;
     });
+    if(document.getElementById('stagedStudyOptIn')?.checked){
+      const started=await stagedRequest('', 'POST', {pdfBase64,level:document.getElementById('studyLevel').value});
+      setUploadStage('analyzing','Finding the syllabus','Lessons are generated only when requested.');
+      showStagedStudy(await waitForStagedStudy(started.id, item=>item.status!=='generating'));
+      pdfUploadForm.reset();
+      setSelectedPdf(null);
+      resetProgress();
+      document.getElementById('uploadModal').close();
+      return;
+    }
     submitLabel.textContent='Sending your PDF…';
     setUploadStage('uploading','Sending your PDF securely','Transferring the selected document to XAMCODE AI for analysis.');
     const posted=await analyzePdfRequest(
@@ -5531,10 +5582,350 @@ pdfUploadForm?.addEventListener('submit',async event=>{
   }
 });
 
+let verifiedStudySession=null;
+let authGeneration=0;
+const verifiedStatus=()=>document.getElementById('verifiedStudyStatus');
+
+function setVerifiedStudySession(next){
+  if(verifiedStudySession?.csrfToken===next?.csrfToken) return;
+  verifiedStudySession=next;
+  authGeneration++;
+  if(state.aiStudy?.stagedId){
+    state.aiStudy=null;
+    state.aiMessages=[];
+    state.aiChatBusy=false;
+    state.studyAuraMessages=[];
+    state.aiQuizAnswers={};
+    if(state.view==='ai-study') state.view='landing';
+    render();
+  }
+  document.getElementById('stagedStudyList').replaceChildren();
+  document.getElementById('stagedUsageStatus').textContent='';
+  document.getElementById('stagedInvitePanel').hidden=true;
+  document.getElementById('sandboxBillingPanel').hidden=true;
+  document.getElementById('sandboxBillingLink').hidden=true;
+  document.getElementById('sandboxBillingLink').removeAttribute('href');
+  document.getElementById('sandboxBillingStatus').textContent='';
+  document.getElementById('sandboxSubscriptionList').replaceChildren();
+  document.getElementById('sandboxRecovery').hidden=true;
+  document.getElementById('sandboxRecoveryAttempt').textContent='';
+  document.getElementById('sandboxRecoveryId').value='';
+  delete document.getElementById('sandboxRecover').dataset.attempt;
+  document.getElementById('stagedInviteLink').value='';
+  document.getElementById('stagedInviteHistory').replaceChildren();
+  document.getElementById('stagedStudyOptIn').checked=false;
+}
+
+async function verifiedRequest(action, body){
+  const method=body===undefined?'GET':'POST';
+  const response=await fetch('/api/auth/verified/'+action,{
+    method,cache:'no-store',signal:AbortSignal.timeout(15000),
+    headers:{'Content-Type':'application/json','X-CSRF-Token':verifiedStudySession?.csrfToken||''},
+    body:body===undefined?undefined:JSON.stringify(body)
+  });
+  const result=await response.json().catch(()=>null);
+  if(!response.ok||!result) throw new Error(result?.error||'Verification service is unavailable.');
+  return result;
+}
+
+function announceVerifiedChange(){
+  try{localStorage.setItem('xc:verified-change',crypto.randomUUID());}catch{}
+}
+
+window.addEventListener('storage',event=>{
+  if(event.key==='xc:verified-change'){
+    setVerifiedStudySession(null);
+    if(document.getElementById('uploadModal')?.open) void refreshStagedStudies();
+  }
+});
+
+async function checkVisibleVerifiedStudy(){
+  if(!verifiedStudySession) return;
+  const version=authGeneration;
+  try{
+    const result=await verifiedRequest('status');
+    if(version===authGeneration) setVerifiedStudySession(result.user?result:null);
+  }catch{}
+}
+window.addEventListener('pageshow',checkVisibleVerifiedStudy);
+window.addEventListener('focus',checkVisibleVerifiedStudy);
+
+for(const [id,action] of [['verifiedStudySend','send'],['verifiedStudyVerify','verify'],['verifiedStudySignOut','signout']]){
+  document.getElementById(id)?.addEventListener('click',async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{
+      const email=document.getElementById('verifiedStudyEmail').value;
+      const codeField=document.getElementById('verifiedStudyCode');
+      const referralCode=new URLSearchParams(location.search).get('ref');
+      const result=await verifiedRequest(action,action==='signout'?{}:{email,code:codeField.value,referralCode});
+      if(action==='send'){verifiedStatus().textContent=result.message;return;}
+      codeField.value='';
+      setVerifiedStudySession(action==='verify'?result:null);
+      announceVerifiedChange();
+      await refreshStagedStudies();
+      if(result.referralPending) verifiedStatus().textContent+=' · Referral could not be recorded. Try signing in again shortly.';
+    }catch(error){verifiedStatus().textContent=error.message;}
+    finally{button.disabled=false;}
+  });
+}
+
+async function stagedRequest(suffix, method='GET', body){
+  const session=verifiedStudySession;
+  if(!session) throw new Error('Verify your identity to use staged studies.');
+  const version=authGeneration;
+  const response=await fetch('/api/staged-studies'+suffix,{
+    method,cache:'no-store',signal:AbortSignal.timeout(30000),
+    headers:{'X-CSRF-Token':session.csrfToken,'Content-Type':'application/json'},
+    body:body===undefined?undefined:JSON.stringify(body)
+  });
+  const record=await response.json().catch(()=>null);
+  if(version!==authGeneration) throw new Error('Your account changed. Open the study again.');
+  if(response.status===401) setVerifiedStudySession(null);
+  if(!response.ok||!record) throw new Error(record?.error||'Staged studies are unavailable.');
+  return record;
+}
+
+async function waitForStagedStudy(id, done){
+  for(let i=0;i<120;i++){
+    const record=await stagedRequest('/'+encodeURIComponent(id));
+    if(done(record)) return record;
+    await new Promise(resolve=>setTimeout(resolve,1500));
+  }
+  throw new Error('Generation is still running. Reopen the saved study to check its progress.');
+}
+
+function showStagedStudy(record){
+  if(record.status!=='ready') throw new Error(record.error||'Syllabus is unavailable. Retry from saved staged studies.');
+  const study={...record.syllabus,stagedId:record.id,sourceCoverage:record.coverage,
+    concepts:[],questions:[],flashcards:[],formulas:[]};
+  study.units=study.units.map((unit,u)=>({...unit,topics:unit.topics.map((topic,t)=>{
+    const generation=record.topics[u+':'+t];
+    return {...topic,conceptIndices:[],generationStatus:generation?.status,generationError:generation?.error};
+  })}));
+  const ordered=Object.entries(record.topics).filter(([,item])=>item.status==='ready')
+    .sort((a,b)=>a[1].completionOrder-b[1].completionOrder);
+  for(const [key,generation] of ordered){
+    const [u,t]=key.split(':').map(Number);
+    const topic=study.units[u].topics[t];
+    const lesson=generation.lesson;
+    const offset=study.concepts.length;
+    topic.conceptIndices=lesson.concepts.map((_,index)=>offset+index);
+    study.concepts.push(...lesson.concepts);
+    study.questions.push(...lesson.questions.map(q=>({...q,conceptIndex:q.conceptIndex+offset})));
+    study.flashcards.push(...lesson.flashcards.map(card=>({...card,conceptIndex:card.conceptIndex+offset})));
+    study.formulas.push(...lesson.formulas);
+  }
+  if(state.aiStudy?.stagedId!==record.id){
+    state.aiPage={type:'plan'};
+    state.aiQuizAnswers={};
+    state.aiMessages=[];
+  }
+  state.aiQuizAnswers=record.progress||{};
+  state.aiStudy=study;
+  state.aiJobId=null;
+  state.aiPdfMeta=null;
+  state.view='ai-study';
+  render();
+}
+
+async function requestStagedLesson(button){
+  if(button.disabled) return;
+  const study=state.aiStudy;
+  const {unitIndex,topicIndex}=button.dataset;
+  const key=unitIndex+':'+topicIndex;
+  button.disabled=true;
+  const status=document.getElementById('stagedLessonStatus');
+  status.textContent='Generating lessons…';
+  try{
+    await stagedRequest('/'+study.stagedId+'/lessons','POST',{unitIndex:Number(unitIndex),topicIndex:Number(topicIndex)});
+    const record=await waitForStagedStudy(study.stagedId,item=>item.topics[key]&&item.topics[key].status!=='generating');
+    if(state.aiStudy===study) showStagedStudy(record);
+  }catch(error){status.textContent=error.message;}
+  finally{button.disabled=false;}
+}
+
+document.getElementById('stagedInviteCopy')?.addEventListener('click',async ()=>{
+  const input=document.getElementById('stagedInviteLink');
+  if(!input.value) return;
+  try { await navigator.clipboard.writeText(input.value); verifiedStatus().textContent='Invite link copied.'; }
+  catch { input.select(); }
+});
+
+async function refreshSandboxSubscriptions(){
+  const {subscriptions,pending}=await stagedRequest('/billing/status');
+  document.getElementById('sandboxRecovery').hidden=!pending;
+  document.getElementById('sandboxRecoveryAttempt').textContent=pending?'Attempt: '+pending.id:'';
+  document.getElementById('sandboxRecover').dataset.attempt=pending?.id||'';
+  const list=document.getElementById('sandboxSubscriptionList');
+  list.replaceChildren(...subscriptions.map(subscription=>{
+    const item=document.createElement('li');
+    item.textContent=subscription.plan+' · '+subscription.status+
+      (subscription.paid_until?' · paid through '+subscription.paid_until.slice(0,10)+' UTC':'');
+    const check=document.createElement('button');
+    check.type='button';
+    check.textContent='Check provider status';
+    check.addEventListener('click',async()=>{
+      check.disabled=true;
+      try{
+        const result=await stagedRequest('/billing/reconcile','POST',{subscriptionId:subscription.subscription_id});
+        document.getElementById('sandboxBillingStatus').textContent=
+          'Razorpay test status: '+result.providerStatus+'. Paid access requires a verified payment event.';
+      }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+      finally{check.disabled=false;}
+    });
+    item.append(check);
+    if(!['cancelled','completed','expired'].includes(subscription.status)){
+      const cancel=document.createElement('button');
+      cancel.type='button';
+      cancel.textContent=subscription.status==='created'?'Close unused test checkout':'Request test cancellation';
+      cancel.addEventListener('click',async()=>{
+        cancel.disabled=true;
+        try{
+          const result=await stagedRequest('/billing/cancel','POST',{subscriptionId:subscription.subscription_id});
+          await refreshSandboxSubscriptions();
+          document.getElementById('sandboxBillingStatus').textContent=result.terminal?
+            'This test subscription is already closed.':'Cancellation requested. A new purchase is available after the current paid period ends.';
+        }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+        finally{cancel.disabled=false;}
+      });
+      item.append(cancel);
+    }
+    return item;
+  }));
+}
+document.getElementById('sandboxRecover')?.addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  if(!button.dataset.attempt) return;
+  button.disabled=true;
+  try{
+    await stagedRequest('/billing/recover','POST',{
+      attemptId:button.dataset.attempt,subscriptionId:document.getElementById('sandboxRecoveryId').value.trim()
+    });
+    document.getElementById('sandboxRecoveryId').value='';
+    await refreshSandboxSubscriptions();
+    document.getElementById('sandboxBillingStatus').textContent='Test checkout recovered. Check its status below.';
+  }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+  finally{button.disabled=false;}
+});
+document.getElementById('sandboxBillingCheckout')?.addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  try{
+    const result=await stagedRequest('/billing/checkout','POST',{plan:document.getElementById('sandboxBillingPlan').value});
+    const link=document.getElementById('sandboxBillingLink');
+    link.href=result.link;
+    link.hidden=false;
+    document.getElementById('sandboxBillingStatus').textContent='Checkout created. An approved payment event confirms the test subscription.';
+  }catch(error){
+    document.getElementById('sandboxBillingStatus').textContent=error.message;
+    try{await refreshSandboxSubscriptions();}catch{}
+  }
+  finally{button.disabled=false;}
+});
+
+async function refreshStagedStudies(){
+  const panel=document.getElementById('stagedStudyPanel');
+  const list=document.getElementById('stagedStudyList');
+  panel.hidden=true;
+  list.replaceChildren();
+  document.getElementById('stagedStudyOptIn').checked=false;
+  try{
+    const version=authGeneration;
+    const status=await verifiedRequest('status');
+    if(version!==authGeneration||!status.enabled) return;
+    setVerifiedStudySession(status.user?status:null);
+    panel.hidden=false;
+    document.getElementById('verifiedStudySignIn').hidden=Boolean(status.user);
+    document.getElementById('verifiedStudySignOut').hidden=!status.user;
+    document.getElementById('stagedStudyChoice').hidden=!status.user;
+    verifiedStatus().textContent=status.user?'Signed in as '+status.user.email:
+      status.registrationMode==='open'?'Enter your email to sign in or create a Normal account.':
+      'Enter your email to sign in. New private-beta registrations require an invitation.';
+    if(!status.user) return;
+    const accountGeneration=authGeneration;
+    const {studies,provider,usage,savedStudyLimit,referralsEnabled,sandboxBillingEnabled}=await stagedRequest('');
+    const libraryMessage=Number.isInteger(savedStudyLimit)
+      ? `Library: ${studies.length}/${savedStudyLimit} saved studies. Monthly PDF credits are separate.` : '';
+    document.getElementById('stagedUsageStatus').textContent=libraryMessage;
+    if(usage){
+      const limits=usage.allowances||window.XC.planCatalog.plans[0].allowances;
+      document.getElementById('stagedUsageStatus').textContent=
+        `${usage.plan||'Normal'} · ${usage.renewsAt?'Paid through '+usage.renewsAt.slice(0,10):usage.period.slice(0,7)} UTC · PDFs ${usage.used.pdfs}/${limits.pdfs} · Lessons ${usage.used.lessons}/${limits.lessons} · AURA ${usage.used.aura||0}/${limits.aura}`+
+        (usage.pending.pdfs+usage.pending.lessons ? ` · ${usage.pending.pdfs+usage.pending.lessons} in progress` : '') +
+        (libraryMessage ? ' · '+libraryMessage : '');
+    }
+    document.getElementById('stagedStudyChoice').hidden=!provider?.configured;
+    if(!provider?.configured) verifiedStatus().textContent+=' · AI provider is not configured. Saved studies are available.';
+    if(referralsEnabled){
+      try{
+        const referral=await stagedRequest('/referrals');
+        const history=document.getElementById('stagedInviteHistory');
+        history.replaceChildren(...referral.credits.map(credit=>{
+          const row=document.createElement('li');
+          row.textContent=credit.state+' · expires '+credit.expiresAt.slice(0,10)+' UTC';
+          return row;
+        }));
+        document.getElementById('stagedInviteLink').value=referral.link;
+        document.getElementById('stagedInvitePanel').hidden=false;
+      }catch{ /* Saved studies remain available if the referral service is unavailable. */ }
+    }
+    if(sandboxBillingEnabled){
+      try{
+        await refreshSandboxSubscriptions();
+        if(accountGeneration===authGeneration) document.getElementById('sandboxBillingPanel').hidden=false;
+      }catch{ /* Saved studies remain visible when test payment storage is unavailable. */ }
+    }
+    if(accountGeneration!==authGeneration) return;
+    for(const entry of studies){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=(entry.title||'Untitled syllabus')+' · '+entry.status;
+      button.addEventListener('click',async()=>{
+        button.disabled=true;
+        try{
+          const suffix='/'+entry.id;
+          let record=await stagedRequest(suffix);
+          if(['failed','interrupted'].includes(record.status)) await stagedRequest(suffix+'/retry','POST');
+          if(record.status!=='ready') record=await waitForStagedStudy(entry.id,item=>item.status!=='generating');
+          showStagedStudy(record);
+          document.getElementById('uploadModal').close();
+        }catch(error){document.getElementById('pdfUploadStatus').textContent=error.message;}
+        finally{button.disabled=false;}
+      });
+      const remove=document.createElement('button');
+      remove.type='button';
+      remove.textContent='Delete';
+      remove.setAttribute('aria-label','Delete '+(entry.title||'untitled syllabus'));
+      remove.addEventListener('click',async()=>{
+        if(!window.confirm('Delete this saved study, its source text, lessons, and quiz progress?')) return;
+        remove.disabled=true;
+        try{
+          await stagedRequest('/'+entry.id,'DELETE');
+          if(state.aiStudy?.stagedId===entry.id){
+            state.aiStudy=null;
+            state.aiQuizAnswers={};
+            state.aiMessages=[];
+            state.view='landing';
+            render();
+          }
+          await refreshStagedStudies();
+        }catch(error){verifiedStatus().textContent=error.message;}
+        finally{remove.disabled=false;}
+      });
+      const row=document.createElement('div');
+      row.append(button,remove);
+      list.append(row);
+    }
+  }catch{ /* Feature is hidden without a configured server and account session. */ }
+}
+
 async function handleStudyAuraQuestion(questionText){
   const q = String(questionText || '').trim();
   if(!q) return;
-  const c = getTopic(state.topicIdx) || {};
+  const studyConcept=state.view==='ai-study'&&state.aiPage?.type==='concept'
+    ? state.aiStudy?.concepts[state.aiPage.conceptIndex] : null;
+  const c = studyConcept || getTopic(state.topicIdx) || {};
   const tTitle = c.title || 'Active Topic';
   if(!Array.isArray(state.studyAuraMessages) || !state.studyAuraMessages.length){
     state.studyAuraMessages = [{
@@ -5543,15 +5934,21 @@ async function handleStudyAuraQuestion(questionText){
     }];
   }
   state.studyAuraMessages.push({ role: 'user', text: q });
-  const cc = c.cheatcode || CHEATCODES[c.id] || {};
+  const cc = c.cheatCode || c.cheatcode || CHEATCODES[c.id] || {};
   let reply = '';
   if(/cheatcode|30-second|30s/i.test(q)){
     reply = '🎯 30s CheatCode for ' + tTitle + ': ' + (cc.oneLine || c.explanation || '') + ' | Analogy: ' + (cc.like || '') + ' | Watch out for: ' + (cc.wrong || 'skipping boundary checks');
+  } else if(/fail|causality|drop/i.test(q)&&studyConcept){
+    reply = 'This lesson does not verify a failure scenario. Review the cited source before drawing a conclusion.';
   } else if(/fail|causality|drop/i.test(q)){
     const step0 = (c.steps && c.steps[0]) || {};
     const node0 = (step0.nodes && step0.nodes[0]) || {};
     reply = '⚡ Failure Causality in ' + tTitle + ': ' + (node0.failureImpact || ('If the primary stage (' + (node0.label || tTitle) + ') fails, downstream state transitions stall and boundary assertions fail.')) + ' Always verify: ' + (cc.right || (c.keyPoints && c.keyPoints[0]) || '');
   } else {
+    if(studyConcept&&/^Page \d+$/i.test(c.sourcePage)){
+      reply = 'Vaathiyaar breakdown (' + tTitle + '): ' + (c.explanation || '') +
+        ' Verified excerpt (' + c.sourcePage + '): “' + c.sourceExcerpt + '”';
+    }else
     reply = '👨‍🏫 Vaathiyar Breakdown (' + tTitle + '): ' + (c.explanation || '') + (cc.like ? ' Think of it like: ' + cc.like + '.' : '') + (c.pdfQuote ? ' Grounded Excerpt: "' + c.pdfQuote + '" (' + (c.pdfPage || 'Document') + ').' : '');
   }
   state.studyAuraMessages.push({ role: 'aura', text: reply });
@@ -5574,6 +5971,27 @@ document.addEventListener('submit',async event=>{
   const form=event.target;
   const question=new FormData(form).get('question')?.toString().trim();
   if(!question) return;
+  if(state.aiStudy?.stagedId){
+    const study=state.aiStudy, request=crypto.randomUUID(), version=authGeneration;
+    state.aiMessages.push({role:'user',text:question});
+    state.aiChatBusy=true;
+    render();
+    try{
+      const endpoint='/'+study.stagedId+'/aura';
+      let result=await stagedRequest(endpoint,'POST',{requestId:request,question});
+      for(let poll=0;result.status==='generating'&&poll<90;poll++){
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        result=await stagedRequest(endpoint+'?request='+request);
+      }
+      if(result.status!=='ready') throw new Error(result.error||'AURA did not complete this request.');
+      if(version===authGeneration&&state.aiStudy===study) state.aiMessages.push({role:'assistant',text:result.answer});
+    }catch(error){
+      if(version===authGeneration&&state.aiStudy===study) state.aiMessages.push({role:'assistant',text:error.message});
+    }finally{
+      if(version===authGeneration&&state.aiStudy===study){state.aiChatBusy=false;render();}
+    }
+    return;
+  }
   state.aiMessages.push({role:'user',text:question});
   state.aiChatBusy=true;
   render();
