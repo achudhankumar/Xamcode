@@ -5607,6 +5607,10 @@ function setVerifiedStudySession(next){
   document.getElementById('sandboxBillingLink').removeAttribute('href');
   document.getElementById('sandboxBillingStatus').textContent='';
   document.getElementById('sandboxSubscriptionList').replaceChildren();
+  document.getElementById('sandboxRecovery').hidden=true;
+  document.getElementById('sandboxRecoveryAttempt').textContent='';
+  document.getElementById('sandboxRecoveryId').value='';
+  delete document.getElementById('sandboxRecover').dataset.attempt;
   document.getElementById('stagedInviteLink').value='';
   document.getElementById('stagedInviteHistory').replaceChildren();
   document.getElementById('stagedStudyOptIn').checked=false;
@@ -5749,7 +5753,10 @@ document.getElementById('stagedInviteCopy')?.addEventListener('click',async ()=>
 });
 
 async function refreshSandboxSubscriptions(){
-  const {subscriptions}=await stagedRequest('/billing/status');
+  const {subscriptions,pending}=await stagedRequest('/billing/status');
+  document.getElementById('sandboxRecovery').hidden=!pending;
+  document.getElementById('sandboxRecoveryAttempt').textContent=pending?'Attempt: '+pending.id:'';
+  document.getElementById('sandboxRecover').dataset.attempt=pending?.id||'';
   const list=document.getElementById('sandboxSubscriptionList');
   list.replaceChildren(...subscriptions.map(subscription=>{
     const item=document.createElement('li');
@@ -5768,15 +5775,17 @@ async function refreshSandboxSubscriptions(){
       finally{check.disabled=false;}
     });
     item.append(check);
-    if(subscription.status!=='cancelled'){
+    if(!['cancelled','completed','expired'].includes(subscription.status)){
       const cancel=document.createElement('button');
       cancel.type='button';
-      cancel.textContent='Request test cancellation';
+      cancel.textContent=subscription.status==='created'?'Close unused test checkout':'Request test cancellation';
       cancel.addEventListener('click',async()=>{
         cancel.disabled=true;
         try{
-          await stagedRequest('/billing/cancel','POST',{subscriptionId:subscription.subscription_id});
-          document.getElementById('sandboxBillingStatus').textContent='Cancellation requested. Status updates after confirmation.';
+          const result=await stagedRequest('/billing/cancel','POST',{subscriptionId:subscription.subscription_id});
+          await refreshSandboxSubscriptions();
+          document.getElementById('sandboxBillingStatus').textContent=result.terminal?
+            'This test subscription is already closed.':'Cancellation requested. A new purchase is available after the current paid period ends.';
         }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
         finally{cancel.disabled=false;}
       });
@@ -5785,6 +5794,20 @@ async function refreshSandboxSubscriptions(){
     return item;
   }));
 }
+document.getElementById('sandboxRecover')?.addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  if(!button.dataset.attempt) return;
+  button.disabled=true;
+  try{
+    await stagedRequest('/billing/recover','POST',{
+      attemptId:button.dataset.attempt,subscriptionId:document.getElementById('sandboxRecoveryId').value.trim()
+    });
+    document.getElementById('sandboxRecoveryId').value='';
+    await refreshSandboxSubscriptions();
+    document.getElementById('sandboxBillingStatus').textContent='Test checkout recovered. Check its status below.';
+  }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+  finally{button.disabled=false;}
+});
 document.getElementById('sandboxBillingCheckout')?.addEventListener('click',async event=>{
   const button=event.currentTarget;
   button.disabled=true;
@@ -5794,7 +5817,10 @@ document.getElementById('sandboxBillingCheckout')?.addEventListener('click',asyn
     link.href=result.link;
     link.hidden=false;
     document.getElementById('sandboxBillingStatus').textContent='Checkout created. An approved payment event confirms the test subscription.';
-  }catch(error){document.getElementById('sandboxBillingStatus').textContent=error.message;}
+  }catch(error){
+    document.getElementById('sandboxBillingStatus').textContent=error.message;
+    try{await refreshSandboxSubscriptions();}catch{}
+  }
   finally{button.disabled=false;}
 });
 

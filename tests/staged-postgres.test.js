@@ -16,7 +16,8 @@ const migrations = [
   '20261130030000_staged_referrals.sql',
   '20261130040000_sandbox_subscriptions.sql',
   '20261130050000_sandbox_checkouts.sql',
-  '20261130060000_sandbox_paid_cycles.sql'
+  '20261130060000_sandbox_paid_cycles.sql',
+  '20261130070000_sandbox_checkout_lifecycle.sql'
 ];
 
 test('actual PostgreSQL enforces staged quota, revisions, roles and two-month retention', { skip: !pglite }, async () => {
@@ -37,7 +38,18 @@ test('actual PostgreSQL enforces staged quota, revisions, roles and two-month re
   const scalar = async (sql, params=[]) => Object.values((await db.query(sql,params)).rows[0])[0];
   try {
     await db.exec('create role anon; create role authenticated; create role service_role bypassrls;');
-    for (const migration of migrations) await db.exec(await readFile(path.join(migrationDir,migration),'utf8'));
+    for (const migration of migrations.slice(0,-1)) await db.exec(await readFile(path.join(migrationDir,migration),'utf8'));
+    const legacy='verified_'+'7'.repeat(64);
+    const legacyClaim=(await scalar('select public.xc_claim_sandbox_checkout($1,$2,$3,$4)',
+      [legacy,'pro','plan_fixture',19900]))[0];
+    await db.query('select public.xc_bind_sandbox_checkout($1,$2,$3,$4)',
+      [legacy,legacyClaim.id,'sub_legacy','https://rzp.io/i/legacy']);
+    await db.query(`insert into public.xc_sandbox_subscription_events(event_id,digest,subscription_id)
+      values('legacy-event','legacy-digest','sub_legacy')`);
+    await db.exec(await readFile(path.join(migrationDir,migrations.at(-1)),'utf8'));
+    assert.equal(await scalar('select state from public.xc_sandbox_checkouts where id=$1',[legacyClaim.id]),'bound');
+    assert.equal(await scalar("select digest from public.xc_sandbox_subscription_events where event_id='legacy-event'"),'legacy-digest');
+    assert.equal(await scalar("select has_table_privilege('service_role','public.xc_sandbox_checkouts','delete')"),false);
     assert.equal(await scalar("select count(*)::int from pg_class where relname in ('xc_staged_studies','xc_staged_usage') and relrowsecurity"),2);
     const denied = {code:'42501'};
     for (const role of ['anon','authenticated']){
@@ -141,6 +153,7 @@ test('actual PostgreSQL enforces staged quota, revisions, roles and two-month re
     const claim=await checkout(bob);
     assert.equal(claim.claimed,true);
     assert.equal((await checkout(bob)).claimed,false);
+    await db.query('select public.xc_dispatch_sandbox_checkout($1,$2)',[bob,claim.id]);
     await assert.rejects(db.query('select public.xc_bind_sandbox_checkout($1,$2,$3,$4)',
       [alice,claim.id,'sub_other','https://rzp.io/fixture']),{code:'PT409'});
     await db.query('select public.xc_bind_sandbox_checkout($1,$2,$3,$4)',
@@ -163,6 +176,56 @@ test('actual PostgreSQL enforces staged quota, revisions, roles and two-month re
     await reserve(randomUUID(),{paidLimits});
     await db.query("update public.xc_sandbox_subscriptions set paid_until=now()-interval '1 second' where owner=$1",[alice]);
     await assert.rejects(reserve(randomUUID(),{paidLimits}),{code:'PT429'});
+    const owner='verified_'+'9'.repeat(64);
+    const startCheckout=async(plan='pro')=>(await scalar(
+      'select public.xc_claim_sandbox_checkout($1,$2,$3,$4)',[owner,plan,'plan_fixture',19900]))[0];
+    const dispatch=id=>db.query('select public.xc_dispatch_sandbox_checkout($1,$2)',[owner,id]);
+    const bind=(id,subscription)=>db.query('select public.xc_bind_sandbox_checkout($1,$2,$3,$4)',
+      [owner,id,subscription,'https://rzp.io/fixture']);
+    const terminal=(id,status)=>db.query('select public.xc_observe_sandbox_terminal($1,$2,$3)',[owner,id,status]);
+    const stale=await startCheckout();
+    await db.query("update public.xc_sandbox_checkouts set created_at=now()-interval '11 minutes' where id=$1",[stale.id]);
+    const failure=await startCheckout();
+    assert.notEqual(stale.id,failure.id);
+    await assert.rejects(dispatch(stale.id),{code:'PT409'});
+    await dispatch(failure.id);
+    await db.query('select public.xc_fail_sandbox_checkout($1,$2)',[owner,failure.id]);
+    const firstPurchase=await startCheckout();
+    await dispatch(firstPurchase.id);
+    await db.query("update public.xc_sandbox_checkouts set created_at=now()-interval '2 hours' where id=$1",[firstPurchase.id]);
+    assert.equal((await startCheckout()).id,firstPurchase.id); // Ambiguous dispatch cannot auto-expire.
+    assert.equal((await apply({...event,subscriptionId:'sub_first',eventId:'early'})),false);
+    await bind(firstPurchase.id,'sub_first');
+    await bind(firstPurchase.id,'sub_first');
+    assert.equal((await startCheckout()).link,'https://rzp.io/fixture');
+    assert.equal((await startCheckout('plus')).claimed,false);
+    const captured={...event,subscriptionId:'sub_first',eventId:'first',digest:'first',
+      paymentId:'pay_first',start:now-1,end:now+1000};
+    assert.equal(await apply(captured),true);
+    assert.equal(await apply(captured),false);
+    await terminal('sub_first','cancelled');
+    assert.equal((await startCheckout()).claimed,false); // Wait out the paid period.
+    await db.query("update public.xc_sandbox_subscriptions set paid_from=now()-interval '2 hours',paid_until=now()-interval '1 hour' where subscription_id='sub_first'");
+    const same=await startCheckout();
+    assert.notEqual(same.id,firstPurchase.id);
+    assert.equal(same.plan,'pro');
+    await dispatch(same.id);
+    await bind(same.id,'sub_same');
+    await terminal('sub_same','expired');
+    const upgraded=await startCheckout('plus');
+    assert.equal(upgraded.plan,'plus');
+    await dispatch(upgraded.id);
+    await bind(upgraded.id,'sub_upgrade');
+    const upgradeCharge={...captured,subscriptionId:'sub_upgrade',eventId:'upgrade',digest:'upgrade',paymentId:'pay_upgrade'};
+    assert.equal(await apply(upgradeCharge),true);
+    const conflict={...upgradeCharge,subscriptionId:'sub_same',eventId:'overlap',digest:'overlap',paymentId:'pay_overlap'};
+    assert.equal(await apply(conflict),false);
+    assert.equal(await scalar("select outcome from public.xc_sandbox_subscription_events where event_id='overlap'"),'overlap');
+    assert.equal(await scalar('select count(*)::int from public.xc_sandbox_subscriptions where owner=$1 and paid_until>now()',[owner]),1);
+    await terminal('sub_upgrade','completed');
+    await db.query("update public.xc_sandbox_subscriptions set paid_from=now()-interval '2 hours',paid_until=now()-interval '1 hour' where subscription_id='sub_upgrade'");
+    assert.equal((await startCheckout('pro')).claimed,true); // Downgrade for the next purchase.
+    assert.equal(await scalar('select count(*)::int from public.xc_sandbox_checkouts where owner=$1',[owner]),6);
     await db.close();
     db = new PGlite(dir);
     assert.equal(await readCached(),4);
@@ -231,6 +294,11 @@ test('two native PostgreSQL sessions race for one remaining PDF credit', {
       [invite,claimant,'a'.repeat(64)]);
     const awards=await Promise.all([award(first),award(second)]);
     assert.equal(awards.filter(result=>result.rows[0].outcome[0].awarded).length,1);
+    const checkout=client=>client.query("select public.xc_claim_sandbox_checkout($1,'pro','plan_fixture',19900) as result",[owner]);
+    const attempts=await Promise.all([checkout(first),checkout(second)]);
+    const results=attempts.map(result=>result.rows[0].result[0]);
+    assert.equal(results.filter(result=>result.claimed).length,1);
+    assert.equal(results[0].id,results[1].id);
   }finally{
     if(first) await first.query('rollback').catch(()=>{});
     if(candidate) await candidate.catch(()=>{});

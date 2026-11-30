@@ -3104,11 +3104,13 @@ async function handleStagedStudies(req, res, pathname, requestId) {
   const owner = session.user.id;
   if (sandboxBilling && pathname.startsWith('/api/staged-studies/billing/')) {
     if (pathname.endsWith('/status') && req.method==='GET') return sendJson(res,200,
-      { subscriptions:await stagedStore.sandboxSubscriptions(owner) },requestId);
+      { subscriptions:await stagedStore.sandboxSubscriptions(owner), pending:await stagedStore.sandboxPendingAttempt(owner) },requestId);
     if (req.method!=='POST' || rateLimited(req)) return sendJson(res,req.method==='POST'?429:405,{error:'Billing request unavailable.'},requestId);
     const body=await readJson(req,2048,'Billing request is too large.');
     if(pathname.endsWith('/checkout')) return sendJson(res,200,await sandboxBilling.checkout(owner,body?.plan),requestId);
     if(pathname.endsWith('/cancel')) return sendJson(res,200,await sandboxBilling.cancel(owner,body?.subscriptionId),requestId);
+    if(pathname.endsWith('/recover')) return sendJson(res,200,
+      await sandboxBilling.recover(owner,body?.attemptId,body?.subscriptionId),requestId);
     if(pathname.endsWith('/reconcile')) return sendJson(res,200,await sandboxBilling.reconcile(owner,body?.subscriptionId),requestId);
     return sendJson(res,404,{error:'Billing action not found.'},requestId);
   }
@@ -4086,7 +4088,8 @@ const server = http.createServer(async (req, res) => {
         keyId: process.env.XAMCODE_RAZORPAY_TEST_KEY_ID, secret: process.env.XAMCODE_RAZORPAY_WEBHOOK_SECRET
       });
       if (!event) return sendJson(res, 400, { error: 'Invalid sandbox event.' }, requestId);
-      await stagedStore.applySandboxEvent(event);
+      const outcome=await stagedStore.applySandboxEvent(event);
+      if(outcome?.pending) return sendJson(res,503,{error:'Test subscription binding is pending.'},requestId);
       return sendJson(res, 200, { ok: true }, requestId);
     }
     if (p.startsWith('/api/auth/verified/')) {

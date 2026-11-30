@@ -184,6 +184,8 @@ test('verified sessions rotate and recover private study progress across actual 
     try{
       const context=await browser.newContext();
       const invite=origin+'/?ref='+randomUUID();
+      const pendingAttempt=randomUUID();
+      let billingRecovered=false;
       await context.route('**/*',async route=>{
         const url=new URL(route.request().url());
         if(url.origin!==origin) return route.abort();
@@ -195,8 +197,14 @@ test('verified sessions rotate and recover private study progress across actual 
           return route.fulfill({response,json:{...payload,referralsEnabled:enabled,sandboxBillingEnabled:enabled}});
         }
         if(url.pathname==='/api/staged-studies/billing/status') return route.fulfill({json:{
-          subscriptions:[{subscription_id:'sub_fixture',plan:'pro',status:'charged',paid_until:'2026-12-29T00:00:00Z'}]
+          subscriptions:billingRecovered?[{subscription_id:'sub_fixture',plan:'pro',status:'charged',paid_until:'2026-12-29T00:00:00Z'}]:[],
+          pending:billingRecovered?null:{id:pendingAttempt,plan:'pro'}
         }});
+        if(url.pathname==='/api/staged-studies/billing/recover'){
+          assert.deepEqual(route.request().postDataJSON(),{attemptId:pendingAttempt,subscriptionId:'sub_fixture'});
+          billingRecovered=true;
+          return route.fulfill({json:{providerStatus:'active'}});
+        }
         if(url.pathname==='/api/staged-studies/billing/checkout') return route.fulfill({json:{link:'https://rzp.io/i/test'}});
         if(url.pathname==='/api/staged-studies/billing/reconcile') return route.fulfill({json:{providerStatus:'active'}});
         if(url.pathname==='/api/staged-studies/billing/cancel') return route.fulfill({json:{requested:true}});
@@ -231,6 +239,11 @@ test('verified sessions rotate and recover private study progress across actual 
       assert.equal(await page.locator('#stagedInviteLink').inputValue(),invite);
       await page.getByText('available · expires 2026-12-29 UTC',{exact:true}).waitFor();
       await page.getByRole('heading',{name:'Subscription test mode'}).waitFor();
+      await page.getByText('Attempt: '+pendingAttempt,{exact:true}).waitFor();
+      await page.getByLabel('Test subscription ID').fill('sub_fixture');
+      await page.getByRole('button',{name:'Recover test checkout'}).click();
+      await page.getByText('Test checkout recovered. Check its status below.',{exact:true}).waitFor();
+      assert.equal(await page.locator('#sandboxRecovery').isVisible(),false);
       await page.getByRole('button',{name:'Create test checkout'}).click();
       assert.equal(await page.getByRole('link',{name:'Open Razorpay test checkout'}).getAttribute('href'),'https://rzp.io/i/test');
       await page.getByRole('button',{name:'Check provider status'}).click();

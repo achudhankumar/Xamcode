@@ -228,6 +228,12 @@
           <button type="button" id="sandboxBillingCheckout">Create test checkout</button>
           <a id="sandboxBillingLink" hidden target="_blank" rel="noopener noreferrer">Open Razorpay test checkout</a>
           <p id="sandboxBillingStatus" role="status"></p>
+          <div id="sandboxRecovery" hidden>
+            <p>The earlier request may have created a test subscription. Check Razorpay Test Mode for the subscription matching the attempt shown below.</p>
+            <p id="sandboxRecoveryAttempt"></p>
+            <label>Test subscription ID <input id="sandboxRecoveryId" maxlength="100" autocomplete="off"></label>
+            <button type="button" id="sandboxRecover">Recover test checkout</button>
+          </div>
           <ul id="sandboxSubscriptionList"></ul>
         </section>
         <div id="stagedStudyList" aria-label="Saved staged studies"></div>
